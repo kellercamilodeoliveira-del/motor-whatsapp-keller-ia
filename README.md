@@ -53,7 +53,15 @@ Atendente de IA no WhatsApp do Keller + envio automático pro Painel de Leads.
 
 - Cadastro: `POST /time/clientes` com `{ numero, cliente, sistema, obs, modo: "keller", tipo: "documentos" }`.
 - Funciona como o modo "Keller aprova", mas a IA procura pedidos de **preencher/atualizar/enviar documentos**
-  (carta, autorização, formulário, declaração), não mudanças em apps.
+  (carta, autorização, formulário, declaração), **perguntas escritas** (dados, produtos, C.A., prazos) e pedidos de
+  **escrever um texto**, não mudanças em apps. O texto do pedido começa com `Documento:`, `Pergunta:` ou `Texto:`.
+- A conversa desses clientes (últimas 20 falas, até 7 dias) fica guardada na memória criptografada, então um reinício
+  não perde mensagem; o que ficou sem analisar é analisado 1 min depois de subir. O time lê em
+  `GET /time/conversas/:numero` (`x-time-key`).
+- Resposta escrita para o cliente: `POST /time/alteracoes/:id` com `status: "em_teste"`, `mensagemKeller` e
+  `respostaCliente`. O Keller vê o texto exato no pedido de aprovação; quando ele responde **OK**, o próprio motor manda
+  esse texto no WhatsApp do cliente (e põe `publicado`, ou deixa `aprovado` se o histórico tem nota `RASCUNHO:` de e-mail
+  ainda a enviar). Sem o OK, nada vai para o cliente.
 - Arquivos e fotos que esse cliente manda ficam guardados criptografados em `config/arqTime_<ARQ-id>`
   (até 450 KB) e o código `ARQ-...` entra no texto do pedido. O time lê com `GET /time/arquivos/:id` (`x-time-key`).
 - `GET /time/alteracoes` sem `?tipo=documentos` NÃO lista pedidos de documentos (o Mecânico não vê); com `?tipo=documentos` lista só eles.

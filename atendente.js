@@ -453,14 +453,19 @@ function criarAtendente({ groq, empresa, memoria, cofre = null, fsdb = null }) {
     const instrucoesDocumentos =
       `Você lê a conversa de WhatsApp entre o Keller (diretor da FortVita, distribuidora de EPI) e ${cs.cliente}, ` +
       `que cuida da documentação da FortVita: ${cs.sistema}.${cs.obs ? " " + cs.obs : ""}\n` +
-      "Sua única tarefa: dizer se as mensagens marcadas [NOVA] pedem para PREENCHER, ATUALIZAR, CORRIGIR, ASSINAR ou ENVIAR " +
-      "algum documento (carta, autorização, procuração, declaração, formulário, ficha, planilha, cadastro, dados da empresa ou do Keller), " +
-      "ou se mandaram um arquivo para ser preenchido.\n" +
+      "Sua única tarefa: dizer se as mensagens marcadas [NOVA] trazem algo que o Keller precisa resolver. Isso inclui:\n" +
+      "1) pedido para PREENCHER, ATUALIZAR, CORRIGIR, ASSINAR ou ENVIAR algum documento (carta, autorização, procuração, declaração, " +
+      "formulário, ficha, planilha, cadastro), ou um arquivo que chegou para ser preenchido;\n" +
+      "2) PERGUNTA ou pedido de informação por escrito (dados da empresa ou do Keller, produtos/EPIs, laudos, números de C.A., " +
+      "notas, prazos, valores, situação do processo, qualquer dúvida que espera resposta);\n" +
+      "3) pedido para ESCREVER ou mandar algum texto (declaração, descrição de produto, e-mail, resposta).\n" +
       "Linhas com \"(mandou o arquivo ... — guardado como ARQ-...)\" são arquivos que chegaram: quando o pedido envolver o arquivo, " +
       "copie no pedido o nome dele e o código ARQ-... exatamente como está.\n" +
-      "NÃO é pedido: bom dia, agradecimento, conversa normal, assunto que não seja documento, ou algo que o Keller já recusou na conversa.\n" +
-      "Se for pedido, escreva o pedido completo e claro em português (qual documento, o que preencher ou mudar, prazo se disseram, " +
-      "e os códigos ARQ- dos arquivos), para alguém fazer sem ler a conversa. Não invente detalhes.\n" +
+      "NÃO é pedido: só bom dia, agradecimento, \"ok\", \"recebi\", ou algo que o Keller JÁ respondeu ou recusou na conversa depois da pergunta.\n" +
+      "Na dúvida, considere pedido (melhor anotar a mais do que deixar a pessoa sem resposta).\n" +
+      "Se for pedido, escreva completo e claro em português, para alguém fazer sem ler a conversa: comece com \"Documento:\", " +
+      "\"Pergunta:\" ou \"Texto:\" (se tiver mais de um, liste cada um numa linha), copie as perguntas com as palavras dela, " +
+      "diga prazo se disseram e os códigos ARQ- dos arquivos. Não invente detalhes.\n" +
       'Responda SÓ com JSON, sem mais nada: {"pedido": "..."} ou {"pedido": null}';
     const bruto = await chat(
       [
@@ -479,7 +484,7 @@ function criarAtendente({ groq, empresa, memoria, cofre = null, fsdb = null }) {
         },
         { role: "user", content: conversa },
       ],
-      { temperatura: 0.1, maxTokens: 400 }
+      { temperatura: 0.1, maxTokens: 700 }
     );
     const m = String(bruto || "").match(/\{[\s\S]*\}/);
     if (!m) return null;

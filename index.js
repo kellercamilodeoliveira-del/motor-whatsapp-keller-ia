@@ -326,41 +326,69 @@ function aprovarTeste(cs) {
 // O motor só lê a conversa; quando o cliente pede mudança no sistema, anota o pedido,
 // o Mecânico faz no TESTE e manda pro Keller aprovar (OK) antes de ir pro oficial.
 const ESPERA_ANALISAR_MS = 4 * 60 * 1000; // espera a conversa "assentar" antes de analisar
-const conversaSilenciosa = new Map(); // jid -> { linhas[], novas, nome, msg, timer }
+const timersSilenciosos = new Map(); // jid -> timer da análise (a conversa fica em memoria.dados.conversas)
+const CONVERSA_MAX_IDADE_MS = 7 * 24 * 60 * 60 * 1000;
+function conversaGuardada(jid) {
+  if (!memoria.dados.conversas) memoria.dados.conversas = {};
+  return memoria.dados.conversas[jid] || null;
+}
 function clienteSilencioso(jid, m) {
   if (!memoria) return null;
   const n = numeroDoCliente(jid, m);
   if (!n || memoria.dados.sistemas[n]?.modo !== "keller") return null;
   return clienteSistemaDe(jid, m);
 }
+function agendarAnaliseSilenciosa(jid, esperaMs = ESPERA_ANALISAR_MS) {
+  clearTimeout(timersSilenciosos.get(jid));
+  timersSilenciosos.set(
+    jid,
+    setTimeout(() => {
+      timersSilenciosos.delete(jid);
+      analisarSilencioso(jid).catch((e) => console.error("Erro ao analisar conversa:", e));
+    }, esperaMs)
+  );
+}
 function anotarSilencioso(jid, de, texto, nome, m) {
-  const c = conversaSilenciosa.get(jid) || { linhas: [], novas: 0, nome: "", msg: null, timer: null };
+  if (!memoria) return;
+  const c = conversaGuardada(jid) || { linhas: [], novas: 0, nome: "", numero: "" };
   c.linhas.push({ de, texto: String(texto).slice(0, 1500), em: Date.now() });
-  c.linhas = c.linhas.slice(-20);
+  c.linhas = c.linhas.filter((l) => Date.now() - l.em < CONVERSA_MAX_IDADE_MS).slice(-20);
   if (nome) c.nome = nome;
-  if (m && de === "cliente") c.msg = m;
+  if (m && de === "cliente") c.numero = numeroDoCliente(jid, m) || c.numero || "";
   if (de === "cliente") c.novas++;
-  conversaSilenciosa.set(jid, c);
+  memoria.dados.conversas[jid] = c;
+  memoria.salvar("conversas");
   // Cliente ou Keller ainda falando: adia a análise.
-  if (c.novas > 0) {
-    clearTimeout(c.timer);
-    c.timer = setTimeout(() => analisarSilencioso(jid).catch((e) => console.error("Erro ao analisar conversa:", e)), ESPERA_ANALISAR_MS);
+  if (c.novas > 0) agendarAnaliseSilenciosa(jid);
+}
+// Depois de um reinício: o que ficou sem analisar é analisado de novo.
+function retomarConversasSilenciosas() {
+  for (const [jid, c] of Object.entries(memoria?.dados?.conversas || {})) {
+    if (c?.novas > 0 && !timersSilenciosos.has(jid)) agendarAnaliseSilenciosa(jid, 60 * 1000);
   }
 }
 async function analisarSilencioso(jid) {
-  const c = conversaSilenciosa.get(jid);
-  if (!c || !c.novas || !atendente || !memoria) return;
+  if (!memoria) return;
+  const c = conversaGuardada(jid);
+  if (!c || !c.novas) return;
+  if (!atendente) return agendarAnaliseSilenciosa(jid);
   const novas = c.novas;
-  c.novas = 0;
-  const cs = clienteSilencioso(jid, c.msg);
-  if (!cs) return;
+  const cs = clienteSilencioso(jid, c.numero ? { key: { senderPn: c.numero } } : null);
+  if (!cs) {
+    c.novas = 0;
+    memoria.salvar("conversas");
+    return;
+  }
   let pedido = null;
   try {
     pedido = await atendente.detectarPedidoSistema(cs, c.linhas, novas);
   } catch (erro) {
+    // IA fora do ar: tenta de novo daqui a pouco, sem perder as mensagens.
     console.error("IA não conseguiu analisar a conversa:", erro.message);
-    return;
+    return agendarAnaliseSilenciosa(jid, 10 * 60 * 1000);
   }
+  c.novas = Math.max(0, c.novas - novas);
+  memoria.salvar("conversas");
   if (!pedido) return;
   const complemento = cs.pedidoAberto && memoria.dados.alteracoes[cs.pedidoAberto.id];
   const id = registrarAlteracao(jid, c.nome || cs.cliente, cs, pedido);
@@ -368,7 +396,7 @@ async function analisarSilencioso(jid) {
   await avisarKeller(
     `${cs.tipo === "documentos" ? "📄" : "🛠️"} ${complemento ? "Complemento no pedido" : "Anotei um pedido"} da *${cs.cliente}* (${id}):\n\n“${pedido}”\n\n` +
       (cs.tipo === "documentos"
-        ? `Eu preencho o documento e te mando aqui para você aprovar. Nada é enviado antes do seu OK.\n`
+        ? `Eu preparo o documento ou a resposta e te mando aqui para você aprovar. Nada vai para ${cs.cliente} antes do seu OK.\n`
         : `O time faz na versão de TESTE e te manda aqui para você aprovar. Nada muda no sistema dele antes do seu OK.\n`) +
       `Se não era para fazer, mande: #cancelar ${id}`
   );
@@ -560,9 +588,40 @@ async function resolverPendencia(codigo, resposta, origem) {
     a.historico.push({ em: Date.now(), de: "keller", texto: aprovou ? "Aprovou o teste (OK)." : resposta });
     a.status = aprovou ? "aprovado" : "novo";
     a.atualizadoEm = Date.now();
+    const respostaAprovada = aprovou && a.tipo === "documentos" ? a.respostaPendente : "";
+    delete a.respostaPendente;
     memoria.salvar("alteracoes");
+    if (respostaAprovada) {
+      // Cliente de documentos: manda EXATAMENTE o texto que o Keller aprovou.
+      try {
+        await enviar(a.jid, { text: respostaAprovada });
+        anotarSilencioso(a.jid, "keller", respostaAprovada, "", null);
+        a.historico.push({ em: Date.now(), de: "time→cliente", texto: respostaAprovada });
+        const temEmail = a.historico.some((h) => h.de === "time" && /RASCUNHO:/.test(h.texto || ""));
+        if (!temEmail) a.status = "publicado";
+        memoria.salvar("alteracoes");
+        await avisarKeller(
+          `✅ Respondi a ${a.cliente} no WhatsApp:\n\n"${respostaAprovada}"` +
+            (temEmail ? `\n\nO e-mail com o documento sai na próxima rodada (em até 1 hora).` : "")
+        );
+      } catch (erro) {
+        console.error("Não consegui mandar a resposta aprovada:", erro.message);
+        a.respostaPendente = respostaAprovada;
+        a.status = "em_teste";
+        memoria.salvar("alteracoes");
+        await criarPendencia(
+          a.jid,
+          a.nome,
+          `⚠️ Não consegui mandar agora (${erro.message}). Responda OK de novo para eu tentar.\n\n💬 *Resposta para ${a.cliente}:*\n"${respostaAprovada}"`,
+          p.alteracaoId,
+          "aprovar"
+        );
+      }
+      return;
+    }
     // Não repassa direto pro cliente: o Mecânico lê a decisão e conversa com ele.
-    if (aprovou) await avisarKeller(`✅ Aprovado! O pedido ${p.alteracaoId} vai para o sistema oficial na próxima rodada do time (em até 1 hora). Te aviso quando estiver no ar.`);
+    if (aprovou && a.tipo === "documentos") await avisarKeller(`✅ Aprovado! Envio o pedido ${p.alteracaoId} na próxima rodada (em até 1 hora) e te aviso.`);
+    else if (aprovou) await avisarKeller(`✅ Aprovado! O pedido ${p.alteracaoId} vai para o sistema oficial na próxima rodada do time (em até 1 hora). Te aviso quando estiver no ar.`);
     else if (a.aprovador === "keller") await avisarKeller(`✅ Anotei para o pedido ${p.alteracaoId}: "${resposta}". O time ajusta no teste e te manda de novo.`);
     else await avisarKeller(`✅ Recebi sua decisão sobre o pedido ${p.alteracaoId}. O time continua daqui e fala com ${p.nome || "o cliente"}.`);
     return;
@@ -1092,6 +1151,18 @@ app.post("/time/clientes", (req, res) => {
   res.json({ ok: true, clientes: memoria.dados.sistemas });
 });
 
+// Conversa recente de um cliente "Keller aprova" (contexto para o time).
+app.get("/time/conversas/:numero", (req, res) => {
+  if (!chaveDoTimeOk(req)) return res.status(401).json({ erro: "Chave do time inválida." });
+  if (!memoria) return res.status(503).json({ erro: "Motor ainda iniciando." });
+  const n = String(req.params.numero || "").replace(/\D/g, "");
+  if (n.length < 8) return res.status(400).json({ erro: "Número inválido." });
+  const conversas = Object.entries(memoria.dados.conversas || {})
+    .filter(([jid, c]) => ultimos8(digitos(jid)) === ultimos8(n) || ultimos8(c.numero || "") === ultimos8(n))
+    .map(([, c]) => ({ nome: c.nome, numero: c.numero, linhas: c.linhas }));
+  res.json({ conversas });
+});
+
 // Arquivo que um cliente de documentos mandou no WhatsApp (guardado por guardarArquivoDoCliente).
 app.get("/time/arquivos/:id", async (req, res) => {
   if (!chaveDoTimeOk(req)) return res.status(401).json({ erro: "Chave do time inválida." });
@@ -1113,7 +1184,11 @@ app.post("/time/alteracoes/:id", async (req, res) => {
   const id = req.params.id;
   const a = memoria.dados.alteracoes[id];
   if (!a) return res.status(404).json({ erro: "Pedido não encontrado." });
-  const { status, linkTeste, nota, mensagemCliente, escalarKeller, mensagemKeller } = req.body || {};
+  const { status, linkTeste, nota, mensagemCliente, escalarKeller, mensagemKeller, respostaCliente } = req.body || {};
+  // respostaCliente: só para clientes de documentos. Fica guardada e vai pro cliente no WhatsApp
+  // SÓ quando o Keller responder OK (o texto aparece pra ele no pedido de aprovação).
+  if (respostaCliente && (a.tipo !== "documentos" || (status || a.status) !== "em_teste" || !mensagemKeller))
+    return res.status(400).json({ erro: "respostaCliente só vale para pedido de documentos, com status em_teste e mensagemKeller." });
   if (status && !STATUS_VALIDOS.includes(status)) return res.status(400).json({ erro: `Status inválido. Use: ${STATUS_VALIDOS.join(", ")}` });
   if (mensagemCliente && a.aprovador === "keller")
     return res.status(400).json({ erro: "Esse cliente é do modo 'Keller aprova': não mande mensagemCliente; use mensagemKeller." });
@@ -1131,9 +1206,14 @@ app.post("/time/alteracoes/:id", async (req, res) => {
       await criarPendencia(a.jid, a.nome, `[Pedido ${id} — ${a.cliente} / ${a.sistema}] ${escalarKeller}`, id);
       a.historico.push({ em: agora, de: "time→keller", texto: String(escalarKeller) });
     }
+    if (respostaCliente) a.respostaPendente = String(respostaCliente).slice(0, 3000);
+    else if (mensagemKeller && (status || a.status) === "em_teste") delete a.respostaPendente;
     if (mensagemKeller) {
       // Teste pronto → vira pedido de aprovação (Keller responde OK). Senão, só um aviso.
-      if ((status || a.status) === "em_teste") await criarPendencia(a.jid, a.nome, String(mensagemKeller), id, "aprovar");
+      const comResposta = respostaCliente
+        ? `${mensagemKeller}\n\n💬 *Resposta que vai para ${a.cliente} no WhatsApp:*\n"${a.respostaPendente}"`
+        : String(mensagemKeller);
+      if ((status || a.status) === "em_teste") await criarPendencia(a.jid, a.nome, comResposta, id, "aprovar");
       else await avisarKeller(String(mensagemKeller));
       a.historico.push({ em: agora, de: "time→keller", texto: String(mensagemKeller) });
     }
@@ -1276,6 +1356,7 @@ async function principal() {
   if (groq && empresa) atendente = criarAtendente({ groq, empresa, memoria, cofre, fsdb });
   app.listen(PORT, () => console.log(`Servidor HTTP ouvindo na porta ${PORT}`));
   await iniciar();
+  retomarConversasSilenciosas(); // mensagens de cliente que chegaram antes de um reinício e não foram analisadas
 
   // Mantém o serviço acordado no plano grátis do Render.
   const urlPublica = process.env.RENDER_EXTERNAL_URL;
