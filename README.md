@@ -56,6 +56,7 @@ Atendente de IA no WhatsApp do Keller + envio automático pro Painel de Leads.
   (carta, autorização, formulário, declaração), não mudanças em apps.
 - Arquivos e fotos que esse cliente manda ficam guardados criptografados em `config/arqTime_<ARQ-id>`
   (até 450 KB) e o código `ARQ-...` entra no texto do pedido. O time lê com `GET /time/arquivos/:id` (`x-time-key`).
+- `GET /time/alteracoes` sem `?tipo=documentos` NÃO lista pedidos de documentos (o Mecânico não vê); com `?tipo=documentos` lista só eles.
 - Os pedidos levam `tipo: "documentos"` e são do **Secretário de Documentos** (tarefa agendada), não do Mecânico:
   ele preenche, deixa rascunho no Gmail, manda `status: "em_teste"` + `mensagemKeller` → Keller responde OK →
   `aprovado` → ele envia o e-mail e põe `publicado`.

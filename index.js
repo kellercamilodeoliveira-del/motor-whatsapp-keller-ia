@@ -1052,8 +1052,12 @@ app.get("/time/alteracoes", (req, res) => {
   if (!chaveDoTimeOk(req)) return res.status(401).json({ erro: "Chave do time inválida." });
   if (!memoria) return res.status(503).json({ erro: "Motor ainda iniciando." });
   const filtro = req.query.status ? String(req.query.status).split(",") : null;
+  // Pedidos de documentos são só do Secretário de Documentos (?tipo=documentos);
+  // sem esse parâmetro (Mecânico) eles não aparecem.
+  const soDocumentos = req.query.tipo === "documentos";
   const lista = Object.entries(memoria.dados.alteracoes)
     .filter(([, a]) => !filtro || filtro.includes(a.status))
+    .filter(([, a]) => (a.tipo === "documentos") === soDocumentos)
     .map(([id, a]) => ({ id, ...a, jid: undefined }))
     .sort((x, y) => x.criadoEm - y.criadoEm);
   res.json({ alteracoes: lista, whatsapp: statusConexao });
