@@ -450,11 +450,23 @@ function criarAtendente({ groq, empresa, memoria, cofre = null, fsdb = null }) {
     const conversa = linhas
       .map((l, i) => `${i >= linhas.length - novas ? "[NOVA] " : ""}${l.de === "keller" ? "Keller" : "Cliente"}: ${l.texto}`)
       .join("\n");
+    const instrucoesDocumentos =
+      `Você lê a conversa de WhatsApp entre o Keller (diretor da FortVita, distribuidora de EPI) e ${cs.cliente}, ` +
+      `que cuida da documentação da FortVita: ${cs.sistema}.${cs.obs ? " " + cs.obs : ""}\n` +
+      "Sua única tarefa: dizer se as mensagens marcadas [NOVA] pedem para PREENCHER, ATUALIZAR, CORRIGIR, ASSINAR ou ENVIAR " +
+      "algum documento (carta, autorização, procuração, declaração, formulário, ficha, planilha, cadastro, dados da empresa ou do Keller), " +
+      "ou se mandaram um arquivo para ser preenchido.\n" +
+      "Linhas com \"(mandou o arquivo ... — guardado como ARQ-...)\" são arquivos que chegaram: quando o pedido envolver o arquivo, " +
+      "copie no pedido o nome dele e o código ARQ-... exatamente como está.\n" +
+      "NÃO é pedido: bom dia, agradecimento, conversa normal, assunto que não seja documento, ou algo que o Keller já recusou na conversa.\n" +
+      "Se for pedido, escreva o pedido completo e claro em português (qual documento, o que preencher ou mudar, prazo se disseram, " +
+      "e os códigos ARQ- dos arquivos), para alguém fazer sem ler a conversa. Não invente detalhes.\n" +
+      'Responda SÓ com JSON, sem mais nada: {"pedido": "..."} ou {"pedido": null}';
     const bruto = await chat(
       [
         {
           role: "system",
-          content:
+          content: cs.tipo === "documentos" ? instrucoesDocumentos :
             `Você lê a conversa de WhatsApp entre o Keller (que cria sistemas) e um cliente dele: ${cs.cliente}. ` +
             `O cliente usa estes sistemas do Keller: ${cs.sistema}.${cs.obs ? " " + cs.obs : ""}\n` +
             "Sua única tarefa: dizer se as mensagens marcadas [NOVA] do cliente pedem uma MUDANÇA nesses sistemas " +

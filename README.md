@@ -49,6 +49,17 @@ Atendente de IA no WhatsApp do Keller + envio automático pro Painel de Leads.
   com `mensagemKeller` (status `publicado`). Qualquer outra resposta = ajuste (volta pra `novo`).
 - Nesses pedidos o motor recusa `mensagemCliente` (o cliente não recebe nada do motor).
 
+### Clientes de documentos (`tipo: "documentos"`)
+
+- Cadastro: `POST /time/clientes` com `{ numero, cliente, sistema, obs, modo: "keller", tipo: "documentos" }`.
+- Funciona como o modo "Keller aprova", mas a IA procura pedidos de **preencher/atualizar/enviar documentos**
+  (carta, autorização, formulário, declaração), não mudanças em apps.
+- Arquivos e fotos que esse cliente manda ficam guardados criptografados em `config/arqTime_<ARQ-id>`
+  (até 450 KB) e o código `ARQ-...` entra no texto do pedido. O time lê com `GET /time/arquivos/:id` (`x-time-key`).
+- Os pedidos levam `tipo: "documentos"` e são do **Secretário de Documentos** (tarefa agendada), não do Mecânico:
+  ele preenche, deixa rascunho no Gmail, manda `status: "em_teste"` + `mensagemKeller` → Keller responde OK →
+  `aprovado` → ele envia o e-mail e põe `publicado`.
+
 ## Plano grátis do Render
 
 - A sessão do WhatsApp e o "caderno" do atendente ficam salvos no Firestore,

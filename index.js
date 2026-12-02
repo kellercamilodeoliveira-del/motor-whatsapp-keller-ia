@@ -290,6 +290,7 @@ function registrarAlteracao(jid, nome, cs, pedido) {
     nome: nome || "",
     cliente: cs.cliente,
     sistema: cs.sistema,
+    ...(cs.tipo ? { tipo: cs.tipo } : {}), // "documentos": pedido de preencher documento (Secretário de Documentos), não é mudança em app
     pedido,
     aprovador: cs.modo === "keller" ? "keller" : "cliente", // "keller": o Keller aprova o teste, o cliente não recebe nada do motor
     status: "novo", // novo | em_andamento | em_teste | aprovado | publicado | escalado | cancelado
@@ -365,8 +366,10 @@ async function analisarSilencioso(jid) {
   const id = registrarAlteracao(jid, c.nome || cs.cliente, cs, pedido);
   console.log(`🛠️ Pedido silencioso ${id} (${cs.cliente}): ${pedido}`);
   await avisarKeller(
-    `🛠️ ${complemento ? "Complemento no pedido" : "Anotei um pedido"} da *${cs.cliente}* (${id}):\n\n“${pedido}”\n\n` +
-      `O time faz na versão de TESTE e te manda aqui para você aprovar. Nada muda no sistema dele antes do seu OK.\n` +
+    `${cs.tipo === "documentos" ? "📄" : "🛠️"} ${complemento ? "Complemento no pedido" : "Anotei um pedido"} da *${cs.cliente}* (${id}):\n\n“${pedido}”\n\n` +
+      (cs.tipo === "documentos"
+        ? `Eu preencho o documento e te mando aqui para você aprovar. Nada é enviado antes do seu OK.\n`
+        : `O time faz na versão de TESTE e te manda aqui para você aprovar. Nada muda no sistema dele antes do seu OK.\n`) +
       `Se não era para fazer, mande: #cancelar ${id}`
   );
   await notificarCelular(`Pedido da ${cs.cliente}`, pedido);
@@ -511,7 +514,9 @@ async function criarPendencia(jid, nome, pergunta, alteracaoId = null, tipo = ""
     tipo === "aprovar"
       ? `🛠️ *Pronto para você aprovar* (#${codigo})\n🏢 ${a?.cliente || p.nome || "Cliente"} — ${a?.sistema || ""}\n\n` +
           `${pergunta}\n\n` +
-          `*Arraste esta mensagem pro lado e responda OK* que eu coloco no sistema oficial. ` +
+          (a?.tipo === "documentos"
+            ? `*Arraste esta mensagem pro lado e responda OK* que eu envio. `
+            : `*Arraste esta mensagem pro lado e responda OK* que eu coloco no sistema oficial. `) +
           `Se quiser mudar algo, escreva o que ajustar.`
       : p.alteracaoId
       ? `🛠️ *O time precisa de você* (#${codigo})\n` +
@@ -786,6 +791,30 @@ async function textoDeAudio(m) {
   }
 }
 
+// Arquivos que clientes de documentos mandam (carta, formulário, foto de documento).
+// Ficam no Firestore (config/arqTime_<id>), CRIPTOGRAFADOS, e o time lê em GET /time/arquivos/:id.
+const ARQUIVO_MAX_BYTES = 450 * 1024; // limite do documento do Firestore (1 MB) depois de criptografar
+async function guardarArquivoDoCliente(m, nome, mime) {
+  if (!cofre) return null;
+  try {
+    const buffer = await downloadMediaMessage(m, "buffer", {}, { logger: pino({ level: "silent" }), reuploadRequest: sock.updateMediaMessage });
+    if (!buffer || buffer.length > ARQUIVO_MAX_BYTES) {
+      console.error(`Arquivo ${nome} grande demais (${buffer?.length || 0} bytes); não guardei.`);
+      return null;
+    }
+    const id = "ARQ-" + Date.now().toString(36).toUpperCase() + Math.floor(Math.random() * 1296).toString(36).toUpperCase();
+    await fsdb.setCampos(`config/arqTime_${id}`, {
+      dados: cofre.cifrar({ nome: String(nome), mime: String(mime || ""), base64: buffer.toString("base64") }),
+      criadoEm: Date.now(),
+    });
+    console.log(`📎 Arquivo guardado ${id}: ${nome} (${buffer.length} bytes)`);
+    return { id, nome: String(nome) };
+  } catch (erro) {
+    console.error("Não consegui guardar o arquivo do cliente:", erro.message);
+    return null;
+  }
+}
+
 async function tratarMensagem(m, type) {
   if (!m.message || !m.key?.remoteJid) return;
   const jid = jidNormalizedUser(m.key.remoteJid);
@@ -833,6 +862,20 @@ async function tratarMensagem(m, type) {
     if (!texto && c.audioMessage && atendente) {
       const transcrito = await textoDeAudio(m);
       if (transcrito) texto = `(áudio) ${transcrito}`;
+    }
+    // Cliente de documentos: guarda o arquivo/foto que ele mandou pro Secretário de Documentos usar.
+    const csDoc = clienteSilencioso(jid, m);
+    if (csDoc?.tipo === "documentos") {
+      const doc = c.documentMessage || c.documentWithCaptionMessage?.message?.documentMessage || null;
+      const img = c.imageMessage || null;
+      if (doc || img) {
+        const legenda = texto || doc?.caption || "";
+        const arq = await guardarArquivoDoCliente(m, doc ? doc.fileName || "documento" : "foto.jpg", (doc || img).mimetype || "");
+        const desc = arq
+          ? `(mandou o arquivo "${arq.nome}" — guardado como ${arq.id})`
+          : `(mandou o arquivo "${doc?.fileName || "foto"}", mas não consegui guardar; peça pro Keller reenviar)`;
+        texto = legenda ? `${legenda}\n${desc}` : desc;
+      }
     }
     if (!texto && c.imageMessage) texto = "(mandou uma foto)";
     if (!texto) return;
@@ -1025,7 +1068,7 @@ app.get("/time/clientes", (req, res) => {
 app.post("/time/clientes", (req, res) => {
   if (!chaveDoTimeOk(req)) return res.status(401).json({ erro: "Chave do time inválida." });
   if (!memoria) return res.status(503).json({ erro: "Motor ainda iniciando." });
-  const { numero, cliente, sistema, obs, remover, modo } = req.body || {};
+  const { numero, cliente, sistema, obs, remover, modo, tipo } = req.body || {};
   let n = String(numero || "").replace(/\D/g, "");
   if (n.length >= 10 && n.length <= 11) n = "55" + n;
   if (n.length < 12) return res.status(400).json({ erro: "Número inválido (use DDD + número)." });
@@ -1033,10 +1076,31 @@ app.post("/time/clientes", (req, res) => {
   if (remover) delete memoria.dados.sistemas[n];
   else {
     if (!cliente || !sistema) return res.status(400).json({ erro: "Informe cliente e sistema." });
-    memoria.dados.sistemas[n] = { cliente: String(cliente), sistema: String(sistema), ...(obs ? { obs: String(obs) } : {}), ...(modo === "keller" ? { modo: "keller" } : {}) };
+    memoria.dados.sistemas[n] = {
+      cliente: String(cliente),
+      sistema: String(sistema),
+      ...(obs ? { obs: String(obs) } : {}),
+      ...(modo === "keller" ? { modo: "keller" } : {}),
+      ...(tipo === "documentos" ? { tipo: "documentos" } : {}),
+    };
   }
   memoria.salvar("sistemas");
   res.json({ ok: true, clientes: memoria.dados.sistemas });
+});
+
+// Arquivo que um cliente de documentos mandou no WhatsApp (guardado por guardarArquivoDoCliente).
+app.get("/time/arquivos/:id", async (req, res) => {
+  if (!chaveDoTimeOk(req)) return res.status(401).json({ erro: "Chave do time inválida." });
+  if (!cofre) return res.status(503).json({ erro: "Sem cofre configurado." });
+  const id = String(req.params.id || "");
+  if (!/^ARQ-[A-Z0-9]+$/.test(id)) return res.status(400).json({ erro: "Id inválido." });
+  try {
+    const doc = await fsdb.getDoc(`config/arqTime_${id}`);
+    if (!doc || !doc.dados) return res.status(404).json({ erro: "Arquivo não encontrado." });
+    res.json({ id, ...cofre.decifrar(doc.dados), criadoEm: doc.criadoEm || null });
+  } catch (erro) {
+    res.status(500).json({ erro: "Falha ao ler o arquivo.", detalhe: erro.message });
+  }
 });
 
 app.post("/time/alteracoes/:id", async (req, res) => {
