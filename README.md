@@ -35,7 +35,9 @@ Atendente de IA no WhatsApp do Keller + envio automático pro Painel de Leads.
   no código fica só o hash dela).
 - Comandos: `#cliente`, `#cliente remover número`, `#clientes`, `#pedidos`.
 - `GET /time/pendencias` (`x-time-key`): perguntas de clientes esperando o Keller (código, nome,
-  contato, pergunta). O Plantonista usa pra avisar o Keller com nome e pergunta.
+  contato, telefone, pergunta). O Plantonista usa pra avisar o Keller com nome, telefone e pergunta.
+- Quando o WhatsApp esconde o número (conversa `@lid`), o motor guarda o telefone verdadeiro que vem junto
+  da mensagem (`senderPn`) ou da agenda de contatos, em `ajustes.telefones`, e mostra nos avisos.
 
 ### Modo "Keller aprova" (cliente com `modo: "keller"`)
 

@@ -176,9 +176,33 @@ const conversaPrivada = (jid) => /@(s\.whatsapp\.net|lid)$/.test(jid || "");
 const digitos = (jid) => String(jid || "").split("@")[0].split(":")[0].replace(/\D/g, "");
 const ultimos8 = (n) => String(n || "").replace(/\D/g, "").slice(-8);
 
+// O WhatsApp às vezes esconde o número (conversa "@lid"), mas costuma mandar o número
+// verdadeiro junto da mensagem (senderPn). Guardamos o par pra mostrar o telefone ao Keller.
+function lembrarTelefone(jid, m) {
+  if (!memoria || !/@lid$/.test(jid || "")) return;
+  const pn = [m?.key?.senderPn, m?.key?.remoteJidAlt].find((x) => /@s\.whatsapp\.net$/.test(x || ""));
+  const d = digitos(pn);
+  if (!d) return;
+  const mapa = (memoria.dados.ajustes.telefones ||= {});
+  if (mapa[jid] === d) return;
+  delete mapa[jid];
+  mapa[jid] = d;
+  const chaves = Object.keys(mapa);
+  if (chaves.length > 1000) chaves.slice(0, chaves.length - 1000).forEach((k) => delete mapa[k]);
+  memoria.salvar("ajustes");
+}
+function telefoneDe(jid) {
+  if (/@s\.whatsapp\.net$/.test(jid || "")) return digitos(jid);
+  return memoria?.dados?.ajustes?.telefones?.[jid] || "";
+}
+function telefoneBonito(d) {
+  const m = String(d || "").match(/^55(\d{2})(\d{4,5})(\d{4})$/);
+  return m ? `(${m[1]}) ${m[2]}-${m[3]}` : d ? `+${d}` : "";
+}
 function numeroBonito(jid) {
-  if (!/@s\.whatsapp\.net$/.test(jid)) return "número oculto pelo WhatsApp";
-  return `wa.me/${digitos(jid)}`;
+  const d = telefoneDe(jid);
+  if (!d) return "número oculto pelo WhatsApp";
+  return `${telefoneBonito(d)} — wa.me/${d}`;
 }
 
 function paraJid(numero) {
@@ -707,7 +731,7 @@ async function comandoDoKeller(m, texto) {
       case "comandos":
         return avisarKeller(AJUDA);
       case "status": {
-        const lista = Object.entries(pend).map(([c, p]) => `• #${c} ${p.nome || "Cliente"}: ${p.pergunta}`);
+        const lista = Object.entries(pend).map(([c, p]) => `• #${c} ${p.nome || "Cliente"} (${numeroBonito(p.jid)}): ${p.pergunta}`);
         return avisarKeller(
           `📋 Atendente ${memoria.dados.ajustes.ativo ? "LIGADO" : "DESLIGADO"}\n` +
             `Ensinamentos guardados: ${memoria.dados.conhecimento.length}\n` +
@@ -878,6 +902,7 @@ async function tratarMensagem(m, type) {
   if (!m.message || !m.key?.remoteJid) return;
   const jid = jidNormalizedUser(m.key.remoteJid);
   if (!conversaPrivada(jid)) return; // grupos, status, canais: nunca
+  if (!m.key.fromMe) lembrarTelefone(jid, m);
   if (idadeMs(m) > IDADE_MAX_MSG_MS) return; // histórico antigo
   const c = conteudoDa(m);
   if (c.protocolMessage || c.reactionMessage || c.stickerMessage || c.senderKeyDistributionMessage && !textoDa(m)) return;
@@ -1035,6 +1060,22 @@ async function iniciar() {
     }
   });
 
+  // Agenda de contatos: quando vem o par "número oculto" + número verdadeiro, guardamos.
+  const guardarContatos = (lista) => {
+    try {
+      for (const c of lista || []) {
+        const ids = [c.id, c.lid, c.jid].filter(Boolean).map((x) => jidNormalizedUser(x));
+        const lid = ids.find((x) => /@lid$/.test(x));
+        const pn = ids.find((x) => /@s\.whatsapp\.net$/.test(x));
+        if (lid && pn) lembrarTelefone(lid, { key: { senderPn: pn } });
+      }
+    } catch (e) {
+      console.error("Erro ao ler contatos:", e.message);
+    }
+  };
+  sock.ev.on("contacts.upsert", guardarContatos);
+  sock.ev.on("contacts.update", guardarContatos);
+
   sock.ev.on("messages.upsert", async ({ messages, type }) => {
     for (const m of messages) {
       try {
@@ -1131,6 +1172,7 @@ app.get("/time/pendencias", (req, res) => {
       codigo,
       nome: p.nome || "",
       contato: numeroBonito(p.jid || ""),
+      telefone: telefoneBonito(telefoneDe(p.jid || "")),
       pergunta: p.pergunta || "",
       criadaEm: p.criadaEm || null,
       tipo: p.aprovar ? "aprovar" : p.alteracaoId ? "time" : "pergunta",
