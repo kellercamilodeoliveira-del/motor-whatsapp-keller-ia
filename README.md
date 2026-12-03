@@ -34,6 +34,8 @@ Atendente de IA no WhatsApp do Keller + envio automático pro Painel de Leads.
 - Essas rotas exigem o cabeçalho `x-time-key` (a chave fica só na tarefa do time;
   no código fica só o hash dela).
 - Comandos: `#cliente`, `#cliente remover número`, `#clientes`, `#pedidos`.
+- `GET /time/pendencias` (`x-time-key`): perguntas de clientes esperando o Keller (código, nome,
+  contato, pergunta). O Plantonista usa pra avisar o Keller com nome e pergunta.
 
 ### Modo "Keller aprova" (cliente com `modo: "keller"`)
 

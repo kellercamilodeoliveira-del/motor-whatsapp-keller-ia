@@ -1122,6 +1122,23 @@ app.get("/time/alteracoes", (req, res) => {
   res.json({ alteracoes: lista, whatsapp: statusConexao });
 });
 
+// Perguntas de clientes esperando o Keller (o Plantonista lê pra avisar com nome e pergunta).
+app.get("/time/pendencias", (req, res) => {
+  if (!chaveDoTimeOk(req)) return res.status(401).json({ erro: "Chave do time inválida." });
+  if (!memoria) return res.status(503).json({ erro: "Motor ainda iniciando." });
+  const lista = Object.entries(memoria.dados.pendencias)
+    .map(([codigo, p]) => ({
+      codigo,
+      nome: p.nome || "",
+      contato: numeroBonito(p.jid || ""),
+      pergunta: p.pergunta || "",
+      criadaEm: p.criadaEm || null,
+      tipo: p.aprovar ? "aprovar" : p.alteracaoId ? "time" : "pergunta",
+    }))
+    .sort((x, y) => (x.criadaEm || 0) - (y.criadaEm || 0));
+  res.json({ pendencias: lista, whatsapp: statusConexao });
+});
+
 // Cadastro de clientes de sistema pelo time (o mesmo que o comando #cliente).
 app.get("/time/clientes", (req, res) => {
   if (!chaveDoTimeOk(req)) return res.status(401).json({ erro: "Chave do time inválida." });
