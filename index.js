@@ -92,6 +92,7 @@ let sessao = null;
 let sock = null;
 let ultimoQrDataUrl = null;
 let statusConexao = "iniciando"; // iniciando | aguardando_qr | conectado | caiu
+let ultimaQueda = null; // { codigo, motivo, em } da última vez que a conexão caiu
 
 // ---------- Utilidades ----------
 const enviadasPeloMotor = new Set();
@@ -1045,6 +1046,7 @@ async function iniciar() {
       statusConexao = "caiu";
       const codigo = lastDisconnect?.error?.output?.statusCode;
       const saiu = codigo === DisconnectReason.loggedOut;
+      ultimaQueda = { codigo: codigo ?? null, motivo: String(lastDisconnect?.error?.message || "").slice(0, 160), em: Date.now() };
       console.log(`Conexão caiu (código ${codigo}).${saiu ? " O aparelho foi desconectado: vou pedir QR code de novo." : " Reconectando..."}`);
       if (saiu) {
         await sessao.apagarTudo();
@@ -1133,6 +1135,7 @@ app.get("/status", (req, res) => {
     sessaoSalva: !!cofre,
     pendencias: memoria ? Object.keys(memoria.dados.pendencias).length : 0,
     ensinamentos: memoria ? memoria.dados.conhecimento.length : 0,
+    ultimaQueda,
   });
 });
 
