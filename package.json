@@ -5,7 +5,8 @@
   "main": "index.js",
   "type": "commonjs",
   "scripts": {
-    "start": "node index.js"
+    "start": "node index.js",
+    "test": "node --test --test-force-exit tests/*.test.js"
   },
   "dependencies": {
     "@whiskeysockets/baileys": "^6.7.9",

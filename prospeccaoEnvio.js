@@ -1,0 +1,360 @@
+/**
+ * Envio automático de prospecção (leads quentes do app de Prospecção Keller IA).
+ *
+ * - POST /prospeccao/enviar (x-time-key): a busca diária manda {id, empresa, numero, texto}
+ *   (ou {itens: [...]}) e o motor põe na fila.
+ * - Só celular do Brasil; nunca repete o mesmo número (nem o mesmo id); seg a sex, 8h às 18h
+ *   (horário de Brasília); até LIMITE_DIA por dia; intervalo aleatório entre um envio e outro.
+ * - GET /prospeccao/enviados (público, sem telefone): o app mostra "Mensagem enviada automaticamente em <data>".
+ * - Quem responder NÃO entra no atendente nem vira pedido do Mecânico: o motor só avisa o Keller
+ *   ("📩 <empresa> respondeu a prospecção"). Se for recusa ("não", "parar", "sem interesse"),
+ *   marca para nunca mais mandar.
+ * Tudo fica no caderno do motor (campo "prospeccao", criptografado).
+ */
+
+const LIMITE_DIA = 50; // pedido do Keller em 06/12/2026 (antes 20)
+const INTERVALO_MIN_MS = 6 * 60 * 1000; // 50 por dia cabem entre 8h e 18h com 6 a 14 min entre envios
+const INTERVALO_MAX_MS = 14 * 60 * 1000;
+const HORA_INICIO = 8;
+const HORA_FIM = 18; // não manda das 18h em diante
+const ESPERA_JUNTAR_MS = Number(process.env.PROSPECCAO_ESPERA_MS) || 20 * 1000; // junta várias mensagens seguidas da mesma pessoa num aviso só
+const LINHA_SAIDA = "Se não fizer sentido para vocês, é só me avisar que não mando mais.";
+
+const so = (x) => String(x || "").replace(/\D/g, "");
+const semAcento = (s) => String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+const aleatorio = (a, b) => a + Math.floor(Math.random() * (b - a + 1));
+
+// Número no formato 55 + DDD + 9 + 8 dígitos.
+function normalizarCelular(numero) {
+  let d = so(numero);
+  if (d.length === 10 || d.length === 11) d = "55" + d;
+  if (!/^55[1-9][1-9]9\d{8}$/.test(d)) return null;
+  return d;
+}
+
+// Chave pra comparar números: DDD + últimos 8 (o WhatsApp às vezes guarda sem o 9).
+function chaveNumero(numero) {
+  let d = so(numero);
+  if (!d) return "";
+  if (d.startsWith("55") && (d.length === 12 || d.length === 13)) d = d.slice(2);
+  if (d.length !== 10 && d.length !== 11) return d.slice(-8);
+  return d.slice(0, 2) + d.slice(-8);
+}
+
+function horaSP(ms = Date.now()) {
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Sao_Paulo",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      weekday: "short",
+      hourCycle: "h23",
+    })
+      .formatToParts(new Date(ms))
+      .map((x) => [x.type, x.value])
+  );
+  const dias = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+  return { data: `${p.year}-${p.month}-${p.day}`, hora: Number(p.hour), minuto: Number(p.minute), semana: dias[p.weekday] };
+}
+function dentroDoHorario(ms = Date.now()) {
+  const h = horaSP(ms);
+  return h.semana >= 1 && h.semana <= 5 && h.hora >= HORA_INICIO && h.hora < HORA_FIM;
+}
+
+function eRecusa(texto) {
+  const t = semAcento(texto).replace(/[^\w\s]/g, " ").replace(/\s+/g, " ").trim();
+  if (!t) return false;
+  if (/^(nao|n|no)( obrigad[oa]s?)?( valeu)?( nao)?$/.test(t)) return true;
+  if (/^(obrigad[oa]s?|valeu)( mas)? nao( obrigad[oa]s?)?$/.test(t)) return true;
+  if (
+    /sem interesse|nao (tenho|temos|ha) interesse|nao me interess|nao nos interess|nao (quero|queremos)\b|nao (mande|manda|mandem|envie|enviem|precisa mandar)|para de (mandar|enviar)|parem de|pare de|remov|descadastr|me tira|tira (meu|nosso|esse) (numero|contato)|nao (precisamos|preciso)\b|nao faz sentido|nao e do nosso interesse|nao temos necessidade/.test(t)
+  )
+    return true;
+  if (t.length <= 40 && /\b(pare|parar|para|stop|sair|chega)\b/.test(t)) return true;
+  return false;
+}
+
+function montarTexto(texto) {
+  let t = String(texto || "").trim();
+  if (!semAcento(t).includes("nao mando mais")) t += `\n\n${LINHA_SAIDA}`;
+  return t;
+}
+
+function criarEnvioProspeccao(o) {
+  // o: { memoria(), enviar(jid, conteudo), sock(), estaConectado(), avisarKeller(t), notificarCelular(titulo, t),
+  //      paraJid(n), proibido(numero) -> motivo|null, telefoneBonito(d) }
+  let enviando = false;
+  const buffers = new Map(); // chave -> { partes, timer }
+
+  function estado() {
+    const mem = o.memoria();
+    if (!mem) return null;
+    const p = (mem.dados.prospeccao ||= {});
+    p.fila ||= [];
+    p.enviados ||= {};
+    if (p.ligado === undefined) p.ligado = true;
+    return p;
+  }
+  const salvar = () => o.memoria()?.salvar("prospeccao");
+
+  function enviadosNoDia(p, data = horaSP().data) {
+    return Object.values(p.enviados).filter((e) => e.enviadoEm && horaSP(e.enviadoEm).data === data).length;
+  }
+  function jaConhecido(p, chave, id) {
+    if (p.enviados[chave]) return "esse número já recebeu mensagem antes";
+    if (p.fila.some((f) => f.chave === chave)) return "esse número já está na fila";
+    if (id && Object.values(p.enviados).some((e) => e.id === id)) return "essa empresa já recebeu mensagem antes";
+    if (id && p.fila.some((f) => f.id === id)) return "essa empresa já está na fila";
+    return null;
+  }
+
+  function colocarNaFila(itens) {
+    const p = estado();
+    if (!p) return { erro: "Motor ainda iniciando." };
+    const aceitos = [];
+    const recusados = [];
+    for (const it of itens) {
+      const id = String(it?.id || "").trim().slice(0, 120);
+      const empresa = String(it?.empresa || "").trim().slice(0, 160);
+      const texto = String(it?.texto || "").trim();
+      const numero = normalizarCelular(it?.numero);
+      const recusa = (motivo) => recusados.push({ id, empresa, motivo });
+      if (!id || !empresa) { recusa("faltou id ou empresa"); continue; }
+      if (!numero) { recusa("não é celular do Brasil (DDD + 9 + 8 dígitos)"); continue; }
+      if (texto.length < 40 || texto.length > 1500) { recusa("texto vazio, curto ou grande demais"); continue; }
+      const chave = chaveNumero(numero);
+      const conhecido = jaConhecido(p, chave, id);
+      if (conhecido) { recusa(conhecido); continue; }
+      const proibido = o.proibido ? o.proibido(numero) : null;
+      if (proibido) { recusa(proibido); continue; }
+      if (p.fila.length + enviadosNoDia(p) >= LIMITE_DIA) { recusa(`limite de ${LIMITE_DIA} por dia (fila cheia)`); continue; }
+      p.fila.push({ id, empresa, numero, chave, texto: montarTexto(texto), criadoEm: Date.now() });
+      aceitos.push(id);
+    }
+    if (aceitos.length) salvar();
+    return { aceitos, recusados, ...resumo() };
+  }
+
+  function resumo() {
+    const p = estado();
+    if (!p) return {};
+    const hoje = enviadosNoDia(p);
+    return {
+      ligado: p.ligado,
+      naFila: p.fila.length,
+      enviadosHoje: hoje,
+      vagas: Math.max(0, LIMITE_DIA - hoje - p.fila.length),
+      limite: LIMITE_DIA,
+      horario: "seg a sex, 8h às 18h",
+      proximoEnvio: p.fila.length && p.proximoEm ? new Date(p.proximoEm).toISOString() : null,
+    };
+  }
+
+  function listaPublica() {
+    const p = estado();
+    if (!p) return null;
+    return {
+      enviados: Object.values(p.enviados)
+        .map((e) => ({ id: e.id, empresa: e.empresa, status: e.status, enviadoEm: e.enviadoEm ? new Date(e.enviadoEm).toISOString() : null, respondeuEm: e.respondeuEm ? new Date(e.respondeuEm).toISOString() : null }))
+        .sort((a, b) => String(b.enviadoEm || "").localeCompare(String(a.enviadoEm || ""))),
+      fila: p.fila.map((f) => ({ id: f.id, empresa: f.empresa, criadoEm: new Date(f.criadoEm).toISOString() })),
+      ...resumo(),
+    };
+  }
+
+  // Roda a cada 30 s: manda o próximo da fila quando chega a hora.
+  async function passo(agora = Date.now()) {
+    const p = estado();
+    if (!p || !p.ligado || !p.fila.length || enviando) return null;
+    if (!o.estaConectado() || !dentroDoHorario(agora)) return null;
+    if (enviadosNoDia(p, horaSP(agora).data) >= LIMITE_DIA) return null;
+    const h = horaSP(agora);
+    // Primeiro envio do dia: começa uns minutos depois das 8h, não em ponto.
+    if (!p.proximoEm || horaSP(p.proximoEm).data !== h.data || !dentroDoHorario(p.proximoEm)) {
+      if (!p.proximoEm || p.proximoEm < agora) {
+        p.proximoEm = agora + aleatorio(60 * 1000, 8 * 60 * 1000);
+        salvar();
+        return null;
+      }
+    }
+    if (agora < p.proximoEm) return null;
+
+    enviando = true;
+    const item = p.fila[0];
+    try {
+      let jid = o.paraJid(item.numero);
+      let existe = true;
+      try {
+        const [r] = (await o.sock().onWhatsApp(jid)) || [];
+        existe = !!r?.exists;
+        if (r?.jid) jid = r.jid;
+      } catch (erro) {
+        console.error("Prospecção: não consegui conferir se o número tem WhatsApp:", erro.message);
+      }
+      p.fila.shift();
+      const base = { id: item.id, empresa: item.empresa, numero: item.numero, jid, criadoEm: item.criadoEm };
+      if (!existe) {
+        p.enviados[item.chave] = { ...base, status: "sem_whatsapp", em: agora };
+        p.proximoEm = agora + 30 * 1000;
+        salvar();
+        console.log(`📤 Prospecção: ${item.empresa} não tem WhatsApp nesse número.`);
+        return "sem_whatsapp";
+      }
+      await o.enviar(jid, { text: item.texto });
+      const chaveReal = chaveNumero(jid.split("@")[0]);
+      p.enviados[item.chave] = { ...base, status: "enviado", enviadoEm: agora, texto: item.texto };
+      if (chaveReal && chaveReal !== item.chave) p.enviados[item.chave].chave2 = chaveReal;
+      p.proximoEm = agora + aleatorio(INTERVALO_MIN_MS, INTERVALO_MAX_MS);
+      salvar();
+      console.log(`📤 Prospecção enviada para ${item.empresa} (${enviadosNoDia(p, h.data)}/${LIMITE_DIA} hoje).`);
+      return "enviado";
+    } catch (erro) {
+      console.error(`Prospecção: falha ao mandar para ${item.empresa}:`, erro.message);
+      item.tentativas = (item.tentativas || 0) + 1;
+      if (p.fila[0] !== item) p.fila.unshift(item);
+      if (item.tentativas >= 3) {
+        p.fila.shift();
+        p.enviados[item.chave] = { id: item.id, empresa: item.empresa, numero: item.numero, status: "erro", em: agora, erro: String(erro.message).slice(0, 200) };
+      }
+      p.proximoEm = agora + 5 * 60 * 1000;
+      salvar();
+      return "erro";
+    } finally {
+      enviando = false;
+    }
+  }
+
+  // Acha o lead pela conversa (número, número verdadeiro de conversa @lid, etc.).
+  function leadDe(numeros) {
+    const p = estado();
+    if (!p) return null;
+    const chaves = numeros.map(chaveNumero).filter((c) => c.length >= 8);
+    for (const [k, e] of Object.entries(p.enviados)) {
+      if (!e.enviadoEm) continue;
+      if (chaves.includes(k) || (e.chave2 && chaves.includes(e.chave2))) return { chave: k, e };
+    }
+    return null;
+  }
+
+  // Mensagem que chegou de um lead. Devolve true se era lead (o atendente não deve tratar).
+  function tratarResposta(numeros, texto, nome) {
+    const achado = leadDe(numeros);
+    if (!achado) return false;
+    const { chave } = achado;
+    const b = buffers.get(chave) || { partes: [], timer: null };
+    if (texto) b.partes.push(String(texto).slice(0, 1500));
+    if (nome) b.nome = nome;
+    clearTimeout(b.timer);
+    b.timer = setTimeout(() => {
+      buffers.delete(chave);
+      avisarResposta(chave, b.partes.join("\n"), b.nome).catch((e) => console.error("Prospecção: erro ao avisar resposta:", e));
+    }, ESPERA_JUNTAR_MS);
+    buffers.set(chave, b);
+    return true;
+  }
+
+  async function avisarResposta(chave, texto, nome) {
+    const p = estado();
+    const e = p?.enviados[chave];
+    if (!e) return;
+    const agora = Date.now();
+    const contato = `${o.telefoneBonito ? o.telefoneBonito(e.numero) : e.numero} — wa.me/${e.numero}`;
+    if (eRecusa(texto)) {
+      const jaRecusou = e.status === "recusou";
+      e.status = "recusou";
+      e.recusouEm ||= agora;
+      e.respondeuEm ||= agora;
+      salvar();
+      if (!jaRecusou) {
+        await o.avisarKeller(`🚫 ${e.empresa} pediu para não receber mais mensagens:\n\n"${texto}"\n\n📞 ${contato}\nMarquei: nunca mais mando prospecção para esse número.`);
+      }
+      return;
+    }
+    const primeira = !e.respondeuEm;
+    if (e.status !== "recusou") e.status = "respondeu";
+    e.respondeuEm ||= agora;
+    const kellerConversando = e.kellerFalouEm && agora - e.kellerFalouEm < 12 * 60 * 60 * 1000;
+    const avisarDeNovo = !kellerConversando && (!e.avisoEm || agora - e.avisoEm > 60 * 60 * 1000);
+    if (!primeira && !avisarDeNovo) return salvar();
+    e.avisoEm = agora;
+    salvar();
+    const quem = nome && semAcento(nome) !== semAcento(e.empresa) ? `${e.empresa} (${nome})` : e.empresa;
+    await o.avisarKeller(
+      `📩 ${quem} respondeu a prospecção${primeira ? "" : " de novo"}:\n\n"${texto || "(mandou um arquivo/áudio)"}"\n\n📞 ${contato}\nResponda direto na conversa dele. O atendente automático não responde esse número.`
+    );
+    if (o.notificarCelular) await o.notificarCelular(`${e.empresa} respondeu`, texto || "(arquivo/áudio)");
+  }
+
+  // O Keller escreveu na conversa de um lead: para de repetir avisos dessa conversa.
+  function kellerFalou(numeros) {
+    const achado = leadDe(numeros);
+    if (!achado) return false;
+    achado.e.kellerFalouEm = Date.now();
+    salvar();
+    return true;
+  }
+
+  function comando(arg) {
+    const p = estado();
+    if (!p) return "Motor ainda iniciando.";
+    const a = semAcento(arg).trim();
+    if (["parar", "pausar", "desligar"].includes(a)) {
+      p.ligado = false;
+      salvar();
+      return `📤 Envio automático de prospecção PAUSADO. Fila guardada (${p.fila.length}). Mande #prospeccao ligar para voltar.`;
+    }
+    if (["ligar", "voltar", "continuar"].includes(a)) {
+      p.ligado = true;
+      salvar();
+      return "📤 Envio automático de prospecção LIGADO (seg a sex, 8h às 18h).";
+    }
+    const r = resumo();
+    const todos = Object.values(p.enviados);
+    const resp = todos.filter((e) => e.status === "respondeu").length;
+    const rec = todos.filter((e) => e.status === "recusou").length;
+    const ultimas = todos
+      .filter((e) => e.respondeuEm)
+      .sort((x, y) => y.respondeuEm - x.respondeuEm)
+      .slice(0, 5)
+      .map((e) => `• ${e.empresa} — ${e.status === "recusou" ? "não quer" : "respondeu"}`);
+    return (
+      `📤 *Prospecção automática* ${r.ligado ? "ligada" : "PAUSADA"}\n` +
+      `Hoje: ${r.enviadosHoje}/${r.limite} · Na fila: ${r.naFila}\n` +
+      `Total enviadas: ${todos.filter((e) => e.enviadoEm).length} · Responderam: ${resp} · Não querem: ${rec}\n` +
+      (ultimas.length ? `\nÚltimas respostas:\n${ultimas.join("\n")}\n` : "") +
+      `\n#prospeccao parar → pausa · #prospeccao ligar → volta`
+    );
+  }
+
+  return { colocarNaFila, listaPublica, resumo, passo, tratarResposta, kellerFalou, comando, leadDe };
+}
+
+function registrarProspeccao(app, envio, chaveDoTimeOk) {
+  app.post("/prospeccao/enviar", (req, res) => {
+    if (!chaveDoTimeOk(req)) return res.status(401).json({ erro: "Chave do time inválida." });
+    const b = req.body || {};
+    const itens = Array.isArray(b.itens) ? b.itens : Array.isArray(b) ? b : [b];
+    if (!itens.length || itens.length > 100) return res.status(400).json({ erro: "Mande de 1 a 100 itens." });
+    const r = envio.colocarNaFila(itens);
+    if (r.erro) return res.status(503).json(r);
+    res.json({ ok: true, ...r });
+  });
+
+  // Público (o app lê do navegador): só id, empresa, data e situação. Sem telefone nem texto.
+  app.options("/prospeccao/enviados", (req, res) => {
+    res.set({ "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, OPTIONS" });
+    res.sendStatus(204);
+  });
+  app.get("/prospeccao/enviados", (req, res) => {
+    res.set("Access-Control-Allow-Origin", "*");
+    res.set("Cache-Control", "no-store");
+    const l = envio.listaPublica();
+    if (!l) return res.status(503).json({ erro: "Motor ainda iniciando." });
+    res.json(l);
+  });
+}
+
+module.exports = { criarEnvioProspeccao, registrarProspeccao, _teste: { normalizarCelular, chaveNumero, eRecusa, montarTexto, dentroDoHorario, horaSP, LIMITE_DIA } };

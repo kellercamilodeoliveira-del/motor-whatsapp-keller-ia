@@ -98,6 +98,8 @@ Atendente de IA no WhatsApp do Keller + envio automático pro Painel de Leads.
 - `cofre.js` — criptografia.
 - `firestore.js` — acesso ao banco.
 - `prospeccao.js` — mensagem padrão pros leads.
+- `prospeccaoEnvio.js` — envio automático de prospecção (leads quentes do app de Prospecção).
+- `tests/` — testes (`npm test`).
 
 ## Ponto Eletrônico (comprovante por WhatsApp)
 
@@ -138,3 +140,13 @@ Atendente de IA no WhatsApp do Keller + envio automático pro Painel de Leads.
   `/nfe/emitir`, `/nfe/ambiente`, `/nfe/senha`, `/nfe/nota/:chave/xml|pdf`, `/nfe/nota/:chave/cancelar|whatsapp`.
 - Começa em homologação; produção só depois de 1 nota de teste autorizada. Versão 1: Simples Nacional e MEI.
 - Se o cliente informar WhatsApp, o motor manda o DANFE (PDF) e o XML pra ele.
+
+## Prospecção automática — `prospeccaoEnvio.js` (desde 06/12/2026)
+
+- Quem chama: a tarefa agendada "Prospecção da região – oficinas, transporte e estoque" (seg a sáb 7h41), depois de gravar as empresas novas no app `apps/prospeccao` do site.
+- `POST /prospeccao/enviar` (cabeçalho `x-time-key`) com `{ id, empresa, numero, texto }` ou `{ itens: [ ... ] }` (até 100). Responde `aceitos`, `recusados` (com o motivo), `naFila`, `enviadosHoje`, `vagas`, `limite`.
+- Regras: só celular do Brasil (DDD + 9 + 8 dígitos); nunca repete o número (compara DDD + últimos 8, com ou sem o 9) nem o id; recusa cliente de sistema (#cliente), número ignorado e o próprio número do Keller; até **50 por dia**; seg a sex, 8h às 18h (Brasília); fila com intervalo aleatório de 6 a 14 min (o primeiro do dia sai 1 a 8 min depois das 8h). Antes de mandar, confere se o número tem WhatsApp (senão fica `sem_whatsapp`). Se o texto não tiver, o motor acrescenta "Se não fizer sentido para vocês, é só me avisar que não mando mais."
+- `GET /prospeccao/enviados` (público, CORS liberado, sem telefone nem texto): `enviados` [{ id, empresa, status = enviado | respondeu | recusou | sem_whatsapp | erro, enviadoEm, respondeuEm }], `fila` [{ id, empresa, criadoEm }] e o resumo. O app mostra "Mensagem enviada automaticamente em <data>".
+- Resposta de lead: NÃO entra no atendente nem vira pedido do Mecânico. O motor junta as mensagens seguidas (20 s) e avisa o Keller: "📩 <empresa> respondeu a prospecção" com o texto, o telefone e o wa.me (e toca no celular se o #aviso estiver ligado). Avisa de novo no máximo 1 vez por hora, e não avisa mais enquanto o Keller estiver conversando com o lead (12 h desde a última fala dele). Recusa ("não", "parar", "sem interesse"…) = "🚫 <empresa> pediu para não receber mais mensagens" e status `recusou`.
+- Comandos: `#prospeccao` (hoje, fila, quem respondeu), `#prospeccao parar`, `#prospeccao ligar`.
+- Dados no caderno (campo `prospeccao`, criptografado).

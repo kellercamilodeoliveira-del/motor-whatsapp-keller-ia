@@ -12,6 +12,7 @@
  *  - Conversa com todo mundo (clientes, família, amigos). Se o Keller digitar numa
  *    conversa, o atendente fica quieto nela por 2h. Grupos nunca são respondidos.
  *  - Endpoints /enviar e /auto-enviar continuam servindo o Painel de Leads.
+ *  - Envio automático de prospecção (prospeccaoEnvio.js): /prospeccao/enviar e /prospeccao/enviados.
  *
  * Plano grátis do Render:
  *  - A sessão do WhatsApp fica salva no Firestore (criptografada), então reinício
@@ -48,6 +49,7 @@ const { mensagemPadrao, hojeData } = require("./prospeccao");
 const { registrarPonto } = require("./ponto");
 const { iniciarVigia, registrarVigia } = require("./vigia");
 const { registrarNfe } = require("./nfe");
+const { criarEnvioProspeccao, registrarProspeccao } = require("./prospeccaoEnvio");
 
 const EMPRESAS_DIR = path.join(__dirname, "empresas");
 const EMPRESA_ARQUIVO = process.env.EMPRESA_ARQUIVO || "keller-ia.json";
@@ -240,6 +242,9 @@ function estaIgnorado(jid, m) {
   const lista = memoria?.dados.ajustes.ignorar || [];
   const candidatos = [digitos(jid), digitos(m?.key?.senderPn), digitos(m?.key?.remoteJidAlt)].filter(Boolean);
   return lista.some((n) => candidatos.some((c) => ultimos8(c) === ultimos8(n)));
+}
+function numerosDaConversa(jid, m) {
+  return [digitos(jid), digitos(m?.key?.senderPn), digitos(m?.key?.remoteJidAlt), telefoneDe(jid)].filter(Boolean);
 }
 function estaPausado(jid) {
   const ate = memoria?.dados.pausas[jid];
@@ -694,14 +699,17 @@ const AJUDA =
   "• #cliente remover 14999999999 → tira do cadastro\n" +
   "• #clientes → lista os cadastrados\n" +
   "• #pedidos → pedidos de alteração em aberto\n" +
-  "• #cancelar ALT-xxx → cancela um pedido de alteração";
+  "• #cancelar ALT-xxx → cancela um pedido de alteração\n\n" +
+  "📤 *Prospecção automática* (leads quentes do app):\n" +
+  "• #prospeccao → quantas foram hoje, fila e quem respondeu\n" +
+  "• #prospeccao parar / #prospeccao ligar → pausa ou volta o envio";
 
 // Avisos que o próprio motor manda na conversa do Keller. Se um deles voltar
 // como "mensagem do Keller" (eco depois de reinício/reenvio), não pode virar resposta pro cliente.
 function pareceAvisoDoMotor(texto) {
   const t = String(texto || "").trim();
   return (
-    /^(❓|✅|📋|📚|🔔|🔕|⚠️|🤖|⏸️|▶️|🗑️|🛠️|🛰️|🔴|🟢|⏳|🧾)/u.test(t) ||
+    /^(❓|✅|📋|📚|🔔|🔕|⚠️|🤖|⏸️|▶️|🗑️|🛠️|🛰️|🔴|🟢|⏳|🧾|📩|🚫|📤|📄)/u.test(t) ||
     /Pergunta de cliente|O time precisa de você|Arraste esta mensagem|Respondi .* e guardei|Comandos do atendente/i.test(t)
   );
 }
@@ -728,6 +736,7 @@ async function comandoDoKeller(m, texto) {
       try { return avisarKeller(await nfe.comando(arg)); } catch (e) { return avisarKeller("⚠️ App de nota: " + e.message); }
     }
     if (respostaVigia) return avisarKeller(respostaVigia);
+    if (["prospeccao", "prospecção"].includes(cmd.toLowerCase())) return avisarKeller(envioProspeccao.comando(arg));
     switch (cmd.toLowerCase()) {
       case "ajuda":
       case "comandos":
@@ -923,6 +932,7 @@ async function tratarMensagem(m, type) {
     }
     // Keller digitou numa conversa de cliente
     if (!memoria) return;
+    if (!numeroDoCliente(jid, m)) envioProspeccao.kellerFalou(numerosDaConversa(jid, m));
     if (clienteSilencioso(jid, m)) {
       // Cliente no modo "Keller aprova": só guarda a fala do Keller como contexto.
       if (texto) anotarSilencioso(jid, "keller", texto, "", null);
@@ -942,6 +952,20 @@ async function tratarMensagem(m, type) {
   }
 
   // Mensagem de cliente
+  // Lead da prospecção automática: o atendente não responde e não vira pedido; só avisa o Keller.
+  if (memoria && type === "notify" && !naMinhaConversa && !numeroDoCliente(jid, m) && envioProspeccao.leadDe(numerosDaConversa(jid, m))) {
+    let texto = textoDa(m);
+    if (!texto && c.audioMessage && atendente) {
+      const transcrito = await textoDeAudio(m);
+      texto = transcrito ? `(áudio) ${transcrito}` : "(mandou um áudio)";
+    }
+    if (!texto && c.audioMessage) texto = "(mandou um áudio)";
+    if (!texto && c.imageMessage) texto = "(mandou uma foto)";
+    if (!texto && c.documentMessage) texto = `(mandou um arquivo: ${c.documentMessage.fileName || "documento"})`;
+    console.log(`📩 Lead da prospecção ${m.pushName || jid}: ${texto}`);
+    envioProspeccao.tratarResposta(numerosDaConversa(jid, m), texto, m.pushName || "");
+    return;
+  }
   // Cliente no modo "Keller aprova": o motor nunca responde; só lê e anota pedido de sistema.
   if (memoria && type === "notify" && !naMinhaConversa && clienteSilencioso(jid, m)) {
     let texto = textoDa(m);
@@ -1390,6 +1414,25 @@ if (vigia) registrarVigia(app, vigia);
 // DuaPi.NFe: emissão de nota fiscal direto na Sefaz (app em apps/nfe do site).
 const nfe = registrarNfe(app, { cofre: () => cofre, enviar, paraJid, estaConectado: () => statusConexao === "conectado" && !!sock, avisarKeller });
 
+// Prospecção automática: a busca diária manda os leads quentes; o motor manda no WhatsApp com fila e limite.
+const envioProspeccao = criarEnvioProspeccao({
+  memoria: () => memoria,
+  enviar,
+  sock: () => sock,
+  paraJid,
+  estaConectado: () => statusConexao === "conectado" && !!sock,
+  avisarKeller,
+  notificarCelular,
+  telefoneBonito,
+  proibido: (numero) => {
+    if (numeroDoCliente(paraJid(numero), null)) return "é cliente de sistema cadastrado";
+    if (estaIgnorado(paraJid(numero), null)) return "número está na lista de ignorados";
+    if ([...meusJids()].some((j) => ultimos8(digitos(j)) === ultimos8(numero))) return "é o próprio número do Keller";
+    return null;
+  },
+});
+registrarProspeccao(app, envioProspeccao, chaveDoTimeOk);
+
 // O Painel de Leads chama este endpoint pra mandar mensagem automaticamente.
 app.post("/enviar", async (req, res) => {
   if (API_KEY && req.headers["x-api-key"] !== API_KEY) return res.status(401).json({ erro: "Chave de API inválida." });
@@ -1449,6 +1492,7 @@ async function principal() {
   app.listen(PORT, () => console.log(`Servidor HTTP ouvindo na porta ${PORT}`));
   await iniciar();
   retomarConversasSilenciosas(); // mensagens de cliente que chegaram antes de um reinício e não foram analisadas
+  setInterval(() => envioProspeccao.passo().catch((e) => console.error("Erro no envio de prospecção:", e)), 30 * 1000);
 
   // Mantém o serviço acordado no plano grátis do Render.
   const urlPublica = process.env.RENDER_EXTERNAL_URL;
@@ -1477,8 +1521,11 @@ module.exports = {
       sock = o.sock;
       memoria = o.memoria;
       atendente = o.atendente;
+      if (o.status) statusConexao = o.status;
     },
     tratarMensagem,
     filaCliente,
+    envioProspeccao,
+    app,
   },
 };
