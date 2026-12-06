@@ -33,6 +33,7 @@ const {
   useMultiFileAuthState,
   DisconnectReason,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   jidNormalizedUser,
   downloadMediaMessage,
   generateMessageIDV2,
@@ -1009,12 +1010,25 @@ async function prepararSessao() {
 async function iniciar() {
   if (!sessao) await prepararSessao();
 
-  let version;
-  try {
-    ({ version } = await fetchLatestBaileysVersion());
-  } catch (erro) {
-    console.error("Não consegui checar a versão mais recente do WhatsApp, seguindo com a padrão:", erro.message);
+  // Versão do WhatsApp Web anunciada na conexão. Se for antiga, o WhatsApp recusa (erro 405).
+  // 1º: lê direto do web.whatsapp.com; 2º: lista do Baileys; senão, uma versão recente fixa.
+  const VERSAO_RESERVA = [2, 3000, 1056491763];
+  let version = VERSAO_RESERVA;
+  if (process.env.WA_VERSION) {
+    version = process.env.WA_VERSION.split(".").map(Number);
+  } else {
+    try {
+      const web = await fetchLatestWaWebVersion();
+      if (web?.isLatest && web.version) version = web.version;
+      else {
+        const bl = await fetchLatestBaileysVersion();
+        if (bl?.isLatest && bl.version) version = bl.version;
+      }
+    } catch (erro) {
+      console.error("Não consegui checar a versão mais recente do WhatsApp, seguindo com a reserva:", erro.message);
+    }
   }
+  console.log(`Conectando com a versão do WhatsApp Web ${version.join(".")}`);
 
   sock = makeWASocket({
     version,
