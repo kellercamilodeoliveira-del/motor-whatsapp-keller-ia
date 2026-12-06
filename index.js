@@ -1345,6 +1345,22 @@ app.post("/time/parear", async (req, res) => {
   }
 });
 
+// Reinício pelo time (Plantonista): quando a conexão trava em "caiu"/"iniciando",
+// salva a sessão e encerra o processo; o Render sobe o serviço de novo sozinho.
+app.post("/time/reiniciar", async (req, res) => {
+  if (!chaveDoTimeOk(req)) return res.status(401).json({ erro: "Chave do time inválida." });
+  const forcar = String(req.query.forcar || "") === "1";
+  if (statusConexao === "conectado" && !forcar) return res.json({ ok: false, jaConectado: true, status: statusConexao });
+  console.log(`🔁 Reinício pedido pelo time (status: ${statusConexao}).`);
+  res.json({ ok: true, reiniciando: true, statusAntes: statusConexao });
+  setTimeout(async () => {
+    try {
+      await sessao?.gravar();
+    } catch {}
+    process.exit(1);
+  }, 1500);
+});
+
 // Ponto Eletrônico: comprovante de cada batida no WhatsApp do colaborador e do gestor.
 registrarPonto(app, { enviar, paraJid, estaConectado: () => statusConexao === "conectado" && !!sock, memoria: () => memoria });
 
