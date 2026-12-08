@@ -221,7 +221,7 @@ function criarEnvioProspeccao(o) {
       item.ultimoErroEm = agora;
       if (p.fila[0] !== item) p.fila.unshift(item);
       p.falhasSeguidas = (p.falhasSeguidas || 0) + 1;
-      p.ultimoErro = { empresa: item.empresa, erro: msg, em: agora };
+      p.ultimoErro = { empresa: item.empresa, erro: msg, em: agora, detalhe: detalheErro(erro) };
       // O WhatsApp recusando várias seguidas = problema no número/conexão, não na empresa.
       // Pausa a fila inteira (sem queimar as empresas) e avisa o Keller, em vez de seguir tentando.
       if (p.falhasSeguidas >= FALHAS_PARA_PAUSAR) {
@@ -340,6 +340,38 @@ function criarEnvioProspeccao(o) {
     return resumo();
   }
 
+  function detalheErro(e) {
+    let data = null;
+    try { data = e?.data === undefined ? null : JSON.parse(JSON.stringify(e.data, (k, v) => (v && v.type === "Buffer" ? "[buffer]" : v))); } catch { data = String(e?.data); }
+    return { mensagem: String(e?.message || e).slice(0, 300), status: e?.output?.statusCode ?? null, data };
+  }
+
+  async function testarNumero(numero) {
+    const n = normalizarCelular(numero);
+    if (!n) return { erro: "número inválido" };
+    if (!o.estaConectado()) return { erro: "WhatsApp não conectado" };
+    const s = o.sock();
+    const r = { numero: n, passos: [] };
+    let jid = o.paraJid(n);
+    try {
+      const [w] = (await s.onWhatsApp(jid)) || [];
+      r.passos.push({ passo: "onWhatsApp", ok: true, existe: !!w?.exists, jid: w?.jid || null, lid: w?.lid || null });
+      if (w?.jid) jid = w.jid;
+    } catch (e) { r.passos.push({ passo: "onWhatsApp", ok: false, ...detalheErro(e) }); }
+    let aparelhos = [];
+    try {
+      const d = await s.getUSyncDevices([jid], false, false);
+      aparelhos = d.map((x) => x.wireJid || `${x.user}${x.device ? ":" + x.device : ""}@${x.server || "s.whatsapp.net"}`);
+      r.passos.push({ passo: "aparelhos", ok: true, aparelhos: d });
+    } catch (e) { r.passos.push({ passo: "aparelhos", ok: false, ...detalheErro(e) }); }
+    try {
+      const jids = aparelhos.length ? aparelhos : [jid];
+      const novo = await s.assertSessions(jids, true);
+      r.passos.push({ passo: "chaves", ok: true, buscou: novo, jids });
+    } catch (e) { r.passos.push({ passo: "chaves", ok: false, ...detalheErro(e) }); }
+    return r;
+  }
+
   // Para o time (com chave): motivo dos erros, sem texto das mensagens.
   function diagnostico() {
     const p = estado();
@@ -390,7 +422,7 @@ function criarEnvioProspeccao(o) {
     );
   }
 
-  return { colocarNaFila, listaPublica, resumo, passo, tratarResposta, kellerFalou, comando, leadDe, repetirErros, ligar, diagnostico };
+  return { colocarNaFila, listaPublica, resumo, passo, tratarResposta, kellerFalou, comando, leadDe, repetirErros, ligar, diagnostico, testarNumero };
 }
 
 function registrarProspeccao(app, envio, chaveDoTimeOk) {
@@ -416,6 +448,12 @@ function registrarProspeccao(app, envio, chaveDoTimeOk) {
     if (!d) return res.status(503).json({ erro: "Motor ainda iniciando." });
     res.json(d);
   });
+  // Testa um número passo a passo SEM mandar mensagem (onWhatsApp, aparelhos, chaves de criptografia).
+  app.post("/prospeccao/testar", async (req, res) => {
+    if (!chaveDoTimeOk(req)) return res.status(401).json({ erro: "Chave do time inválida." });
+    res.json(await envio.testarNumero(req.body?.numero));
+  });
+
   app.post("/prospeccao/controle", (req, res) => {
     if (!chaveDoTimeOk(req)) return res.status(401).json({ erro: "Chave do time inválida." });
     const acao = String(req.body?.acao || "");
