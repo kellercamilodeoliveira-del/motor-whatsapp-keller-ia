@@ -150,3 +150,11 @@ Atendente de IA no WhatsApp do Keller + envio automático pro Painel de Leads.
 - Resposta de lead: NÃO entra no atendente nem vira pedido do Mecânico. O motor junta as mensagens seguidas (20 s) e avisa o Keller: "📩 <empresa> respondeu a prospecção" com o texto, o telefone e o wa.me (e toca no celular se o #aviso estiver ligado). Avisa de novo no máximo 1 vez por hora, e não avisa mais enquanto o Keller estiver conversando com o lead (12 h desde a última fala dele). Recusa ("não", "parar", "sem interesse"…) = "🚫 <empresa> pediu para não receber mais mensagens" e status `recusou`.
 - Comandos: `#prospeccao` (hoje, fila, quem respondeu), `#prospeccao parar`, `#prospeccao ligar`.
 - Dados no caderno (campo `prospeccao`, criptografado).
+
+## Prospecção: quando o WhatsApp recusa envios (08/12/2026)
+
+- Se o WhatsApp recusar 3 envios seguidos, o motor PAUSA a fila inteira (as empresas continuam na fila, não viram "erro")
+  e avisa o Keller no WhatsApp e no celular com o motivo. Para voltar: `#prospeccao ligar`.
+- `#prospeccao repetir` (ou POST /prospeccao/controle {"acao":"repetir_erros"}) devolve para a fila as que deram erro.
+- GET /prospeccao/diagnostico (x-time-key): motivo de cada erro, fila com tentativas, pausa e último erro.
+- POST /prospeccao/controle (x-time-key) com {"acao": "parar" | "ligar" | "repetir_erros"}.

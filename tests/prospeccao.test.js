@@ -177,3 +177,46 @@ test("#prospeccao mostra o resumo", async () => {
   assert.match(novos[0], /Prospecção automática\* ligada/);
   assert.match(novos[0], /Responderam: 1 · Não querem: 1/);
 });
+
+test("WhatsApp recusando envios seguidos: pausa a fila, avisa o Keller e não queima a empresa; repetir devolve erros", async () => {
+  const p = memoria.dados.prospeccao;
+  p.fila = [];
+  p.ligado = true;
+  p.falhasSeguidas = 0;
+  const r = E.colocarNaFila([{ id: "of-falha", empresa: "Oficina Falha", numero: "(14) 99222-3333", texto: TXT }]);
+  assert.deepStrictEqual(r.aceitos, ["of-falha"]);
+  const original = sock.sendMessage;
+  sock.sendMessage = async (jid, conteudo, opt) => {
+    if (jid === "5514988324456@s.whatsapp.net") return original(jid, conteudo, opt);
+    throw new Error("recusado pelo servidor (463)");
+  };
+  const avisosAntes = avisos().length;
+  let t = Date.parse("2026-12-08T13:00:00Z"); // terça 10h
+  p.proximoEm = t;
+  assert.equal(await E.passo(t), "erro");
+  t = p.proximoEm; assert.equal(await E.passo(t), "erro");
+  t = p.proximoEm; assert.equal(await E.passo(t), "pausado");
+  assert.equal(p.ligado, false);
+  assert.equal(p.fila.length, 1, "a empresa continua na fila");
+  assert.ok(!Object.values(p.enviados).some((e) => e.id === "of-falha"));
+  await espera(10);
+  assert.equal(avisos().length, avisosAntes + 1);
+  assert.match(avisos().at(-1), /PAUSADA[\s\S]*463/);
+  assert.equal(await E.passo(t + 60 * 60 * 1000), null, "pausada não tenta mais");
+  const d = E.diagnostico();
+  assert.equal(d.fila[0].ultimoErro, "recusado pelo servidor (463)");
+  // volta a funcionar
+  sock.sendMessage = original;
+  E.ligar(true);
+  t = t + 60 * 60 * 1000;
+  assert.equal(await E.passo(t), null); // reagenda
+  assert.equal(await E.passo(p.proximoEm), "enviado");
+  assert.equal(p.falhasSeguidas, 0);
+  // erro antigo (sem texto) é liberado; com texto volta pra fila
+  p.enviados["1499991111"] = { id: "es-velho", empresa: "Velho", numero: "5514999991111", status: "erro", erro: "x" };
+  p.enviados["1499992222"] = { id: "es-texto", empresa: "Com texto", numero: "5514999992222", status: "erro", texto: TXT };
+  const rr = E.repetirErros();
+  assert.deepStrictEqual(rr.liberadas, ["es-velho"]);
+  assert.deepStrictEqual(rr.voltaram, ["es-texto"]);
+  assert.ok(!p.enviados["1499991111"]);
+});

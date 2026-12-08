@@ -702,7 +702,8 @@ const AJUDA =
   "• #cancelar ALT-xxx → cancela um pedido de alteração\n\n" +
   "📤 *Prospecção automática* (leads quentes do app):\n" +
   "• #prospeccao → quantas foram hoje, fila e quem respondeu\n" +
-  "• #prospeccao parar / #prospeccao ligar → pausa ou volta o envio";
+  "• #prospeccao parar / #prospeccao ligar → pausa ou volta o envio\n" +
+  "• #prospeccao repetir → devolve para a fila as que deram erro no envio";
 
 // Avisos que o próprio motor manda na conversa do Keller. Se um deles voltar
 // como "mensagem do Keller" (eco depois de reinício/reenvio), não pode virar resposta pro cliente.

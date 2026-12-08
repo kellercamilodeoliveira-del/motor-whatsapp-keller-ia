@@ -18,6 +18,7 @@ const INTERVALO_MAX_MS = 14 * 60 * 1000;
 const HORA_INICIO = 8;
 const HORA_FIM = 18; // não manda das 18h em diante
 const ESPERA_JUNTAR_MS = Number(process.env.PROSPECCAO_ESPERA_MS) || 20 * 1000; // junta várias mensagens seguidas da mesma pessoa num aviso só
+const FALHAS_PARA_PAUSAR = 3; // envios recusados seguidos (qualquer empresa) antes de pausar a fila
 const LINHA_SAIDA = "Se não fizer sentido para vocês, é só me avisar que não mando mais.";
 
 const so = (x) => String(x || "").replace(/\D/g, "");
@@ -206,18 +207,33 @@ function criarEnvioProspeccao(o) {
       await o.enviar(jid, { text: item.texto });
       const chaveReal = chaveNumero(jid.split("@")[0]);
       p.enviados[item.chave] = { ...base, status: "enviado", enviadoEm: agora, texto: item.texto };
+      p.falhasSeguidas = 0;
       if (chaveReal && chaveReal !== item.chave) p.enviados[item.chave].chave2 = chaveReal;
       p.proximoEm = agora + aleatorio(INTERVALO_MIN_MS, INTERVALO_MAX_MS);
       salvar();
       console.log(`📤 Prospecção enviada para ${item.empresa} (${enviadosNoDia(p, h.data)}/${LIMITE_DIA} hoje).`);
       return "enviado";
     } catch (erro) {
-      console.error(`Prospecção: falha ao mandar para ${item.empresa}:`, erro.message);
+      const msg = String(erro?.message || erro).slice(0, 200);
+      console.error(`Prospecção: falha ao mandar para ${item.empresa}:`, msg);
       item.tentativas = (item.tentativas || 0) + 1;
+      item.ultimoErro = msg;
+      item.ultimoErroEm = agora;
       if (p.fila[0] !== item) p.fila.unshift(item);
-      if (item.tentativas >= 3) {
-        p.fila.shift();
-        p.enviados[item.chave] = { id: item.id, empresa: item.empresa, numero: item.numero, status: "erro", em: agora, erro: String(erro.message).slice(0, 200) };
+      p.falhasSeguidas = (p.falhasSeguidas || 0) + 1;
+      p.ultimoErro = { empresa: item.empresa, erro: msg, em: agora };
+      // O WhatsApp recusando várias seguidas = problema no número/conexão, não na empresa.
+      // Pausa a fila inteira (sem queimar as empresas) e avisa o Keller, em vez de seguir tentando.
+      if (p.falhasSeguidas >= FALHAS_PARA_PAUSAR) {
+        p.ligado = false;
+        p.pausadoPorErro = { em: agora, erro: msg };
+        p.proximoEm = null;
+        salvar();
+        o.avisarKeller(
+          `⚠️ Prospecção automática PAUSADA: o WhatsApp recusou ${p.falhasSeguidas} envios seguidos.\n\nÚltimo erro (${item.empresa}): ${msg}\n\nA fila ficou guardada (${p.fila.length}). Quando resolver, mande #prospeccao ligar.`
+        ).catch(() => {});
+        if (o.notificarCelular) Promise.resolve(o.notificarCelular("Prospecção pausada", `WhatsApp recusou ${p.falhasSeguidas} envios seguidos: ${msg}`)).catch(() => {});
+        return "pausado";
       }
       p.proximoEm = agora + 5 * 60 * 1000;
       salvar();
@@ -297,18 +313,63 @@ function criarEnvioProspeccao(o) {
     return true;
   }
 
+  // Devolve para a fila as empresas que deram "erro" no envio (não as sem WhatsApp, nem as que já receberam).
+  function repetirErros() {
+    const p = estado();
+    if (!p) return { erro: "Motor ainda iniciando." };
+    const voltaram = [];
+    const liberadas = [];
+    for (const [chave, e] of Object.entries(p.enviados)) {
+      if (e.status !== "erro") continue;
+      if (p.fila.some((f) => f.chave === chave)) continue;
+      delete p.enviados[chave];
+      if (!e.texto) { liberadas.push(e.id); continue; } // erro antigo sem texto: libera para a busca mandar de novo
+      p.fila.push({ id: e.id, empresa: e.empresa, numero: e.numero, chave, texto: e.texto, criadoEm: e.criadoEm || Date.now() });
+      voltaram.push(e.id);
+    }
+    if (voltaram.length || liberadas.length) salvar();
+    return { voltaram, liberadas, ...resumo() };
+  }
+
+  function ligar(on) {
+    const p = estado();
+    if (!p) return { erro: "Motor ainda iniciando." };
+    p.ligado = !!on;
+    if (on) { p.falhasSeguidas = 0; delete p.pausadoPorErro; p.proximoEm = null; }
+    salvar();
+    return resumo();
+  }
+
+  // Para o time (com chave): motivo dos erros, sem texto das mensagens.
+  function diagnostico() {
+    const p = estado();
+    if (!p) return null;
+    const iso = (ms) => (ms ? new Date(ms).toISOString() : null);
+    return {
+      ...resumo(),
+      falhasSeguidas: p.falhasSeguidas || 0,
+      pausadoPorErro: p.pausadoPorErro ? { ...p.pausadoPorErro, em: iso(p.pausadoPorErro.em) } : null,
+      ultimoErro: p.ultimoErro ? { ...p.ultimoErro, em: iso(p.ultimoErro.em) } : null,
+      erros: Object.values(p.enviados).filter((e) => e.status === "erro").map((e) => ({ id: e.id, empresa: e.empresa, erro: e.erro || null, em: iso(e.em) })),
+      fila: p.fila.map((f) => ({ id: f.id, empresa: f.empresa, tentativas: f.tentativas || 0, ultimoErro: f.ultimoErro || null })),
+    };
+  }
+
   function comando(arg) {
     const p = estado();
     if (!p) return "Motor ainda iniciando.";
     const a = semAcento(arg).trim();
+    if (["repetir", "reenviar", "repetir erros"].includes(a)) {
+      const r = repetirErros();
+      return `📤 ${r.voltaram.length} empresa(s) que deram erro voltaram para a fila e ${r.liberadas.length} foram liberadas para a próxima busca (na fila: ${r.naFila}).`;
+    }
     if (["parar", "pausar", "desligar"].includes(a)) {
       p.ligado = false;
       salvar();
       return `📤 Envio automático de prospecção PAUSADO. Fila guardada (${p.fila.length}). Mande #prospeccao ligar para voltar.`;
     }
     if (["ligar", "voltar", "continuar"].includes(a)) {
-      p.ligado = true;
-      salvar();
+      ligar(true);
       return "📤 Envio automático de prospecção LIGADO (seg a sex, 8h às 18h).";
     }
     const r = resumo();
@@ -329,7 +390,7 @@ function criarEnvioProspeccao(o) {
     );
   }
 
-  return { colocarNaFila, listaPublica, resumo, passo, tratarResposta, kellerFalou, comando, leadDe };
+  return { colocarNaFila, listaPublica, resumo, passo, tratarResposta, kellerFalou, comando, leadDe, repetirErros, ligar, diagnostico };
 }
 
 function registrarProspeccao(app, envio, chaveDoTimeOk) {
@@ -348,6 +409,25 @@ function registrarProspeccao(app, envio, chaveDoTimeOk) {
     res.set({ "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, OPTIONS" });
     res.sendStatus(204);
   });
+  // Diagnóstico e controle (com a chave do time).
+  app.get("/prospeccao/diagnostico", (req, res) => {
+    if (!chaveDoTimeOk(req)) return res.status(401).json({ erro: "Chave do time inválida." });
+    const d = envio.diagnostico();
+    if (!d) return res.status(503).json({ erro: "Motor ainda iniciando." });
+    res.json(d);
+  });
+  app.post("/prospeccao/controle", (req, res) => {
+    if (!chaveDoTimeOk(req)) return res.status(401).json({ erro: "Chave do time inválida." });
+    const acao = String(req.body?.acao || "");
+    let r;
+    if (acao === "parar") r = envio.ligar(false);
+    else if (acao === "ligar") r = envio.ligar(true);
+    else if (acao === "repetir_erros") r = envio.repetirErros();
+    else return res.status(400).json({ erro: "acao: parar | ligar | repetir_erros" });
+    if (r.erro) return res.status(503).json(r);
+    res.json({ ok: true, ...r });
+  });
+
   app.get("/prospeccao/enviados", (req, res) => {
     res.set("Access-Control-Allow-Origin", "*");
     res.set("Cache-Control", "no-store");
