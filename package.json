@@ -6,7 +6,8 @@
   "type": "commonjs",
   "scripts": {
     "start": "node index.js",
-    "test": "node --test --test-force-exit tests/*.test.js"
+    "test": "node --test --test-force-exit tests/*.test.js",
+    "postinstall": "node scripts/patch-baileys.js"
   },
   "dependencies": {
     "@whiskeysockets/baileys": "^6.7.9",

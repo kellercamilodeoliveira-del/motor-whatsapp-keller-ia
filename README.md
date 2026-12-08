@@ -162,3 +162,7 @@ Atendente de IA no WhatsApp do Keller + envio automático pro Painel de Leads.
   (5514...@s.whatsapp.net). Pelo LID a conversa aparece como "Usuário desconhecido" no celular do Keller,
   e ele quer ver o número. Então o motor busca as chaves pelo LID, grava a mesma sessão no endereço do número e
   MANDA PELO NÚMERO (igual antes). Mandar pelo LID só com `permitirLid = true` no caderno (desligado). POST /prospeccao/testar {"numero", "usarLid"} (x-time-key) testa um número passo a passo SEM mandar mensagem.
+- Correção geral (08/12/2026, tarde): o WhatsApp recusa ("bad-request") as chaves pelo número até para os aparelhos do
+  próprio Keller — os reenvios falhavam e o celular dele ficava "Aguardando mensagem". `scripts/patch-baileys.js`
+  (postinstall e ao iniciar) faz o `assertSessions` do Baileys chamar `lidFallback.js` nesse erro: busca as chaves pelo
+  LID e grava a sessão no número. Tudo (atendente, Ponto, prospecção) continua mandando pelo número.

@@ -29,6 +29,9 @@ const fs = require("fs");
 const path = require("path");
 const pino = require("pino");
 const QRCode = require("qrcode");
+// Correção do Baileys (08/12/2026): chaves pelo LID quando o WhatsApp recusa pelo número. Antes de carregar o Baileys.
+console.log("Correção do Baileys (chaves pelo LID):", require("./scripts/patch-baileys").aplicar());
+const { criarLidFallback } = require("./lidFallback");
 const {
   default: makeWASocket,
   useMultiFileAuthState,
@@ -1055,6 +1058,7 @@ async function iniciar() {
   }
   console.log(`Conectando com a versão do WhatsApp Web ${version.join(".")}`);
 
+  const lidFallback = criarLidFallback({ sock: () => sock });
   sock = makeWASocket({
     version,
     auth: sessao.state,
@@ -1064,6 +1068,7 @@ async function iniciar() {
     syncFullHistory: false,
     msgRetryCounterCache: contadorReenvio,
     getMessage: async (key) => mensagemGuardada(key.id),
+    lidFallback: lidFallback.fallback, // usado pelo Baileys corrigido (scripts/patch-baileys.js)
   });
 
   sock.ev.on("creds.update", () => sessao.saveCreds().catch((e) => console.error("Erro ao salvar login:", e.message)));
