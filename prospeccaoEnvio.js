@@ -346,7 +346,7 @@ function criarEnvioProspeccao(o) {
     return { mensagem: String(e?.message || e).slice(0, 300), status: e?.output?.statusCode ?? null, data };
   }
 
-  async function testarNumero(numero) {
+  async function testarNumero(numero, opc = {}) {
     const n = normalizarCelular(numero);
     if (!n) return { erro: "número inválido" };
     if (!o.estaConectado()) return { erro: "WhatsApp não conectado" };
@@ -357,7 +357,9 @@ function criarEnvioProspeccao(o) {
       const [w] = (await s.onWhatsApp(jid)) || [];
       r.passos.push({ passo: "onWhatsApp", ok: true, existe: !!w?.exists, jid: w?.jid || null, lid: w?.lid || null });
       if (w?.jid) jid = w.jid;
+      if (opc.usarLid && w?.lid) jid = w.lid;
     } catch (e) { r.passos.push({ passo: "onWhatsApp", ok: false, ...detalheErro(e) }); }
+    r.jidUsado = jid;
     let aparelhos = [];
     try {
       const d = await s.getUSyncDevices([jid], false, false);
@@ -451,7 +453,7 @@ function registrarProspeccao(app, envio, chaveDoTimeOk) {
   // Testa um número passo a passo SEM mandar mensagem (onWhatsApp, aparelhos, chaves de criptografia).
   app.post("/prospeccao/testar", async (req, res) => {
     if (!chaveDoTimeOk(req)) return res.status(401).json({ erro: "Chave do time inválida." });
-    res.json(await envio.testarNumero(req.body?.numero));
+    res.json(await envio.testarNumero(req.body?.numero, { usarLid: !!req.body?.usarLid }));
   });
 
   app.post("/prospeccao/controle", (req, res) => {
