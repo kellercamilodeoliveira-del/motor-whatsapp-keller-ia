@@ -159,5 +159,6 @@ Atendente de IA no WhatsApp do Keller + envio automático pro Painel de Leads.
 - GET /prospeccao/diagnostico (x-time-key): motivo de cada erro, fila com tentativas, pausa e último erro.
 - POST /prospeccao/controle (x-time-key) com {"acao": "parar" | "ligar" | "repetir_erros"}.
 - Desde 08/12/2026 o WhatsApp recusa ("bad-request") buscar as chaves de criptografia de contato NOVO pelo número
-  (5514...@s.whatsapp.net). O motor agora manda a prospecção pelo LID que o `onWhatsApp` devolve (…@lid) e, se falhar,
-  tenta pelo número. POST /prospeccao/testar {"numero", "usarLid"} (x-time-key) testa um número passo a passo SEM mandar mensagem.
+  (5514...@s.whatsapp.net). Pelo LID a conversa aparece como "Usuário desconhecido" no celular do Keller,
+  e ele quer ver o número. Então o motor busca as chaves pelo LID, grava a mesma sessão no endereço do número e
+  MANDA PELO NÚMERO (igual antes). Mandar pelo LID só com `permitirLid = true` no caderno (desligado). POST /prospeccao/testar {"numero", "usarLid"} (x-time-key) testa um número passo a passo SEM mandar mensagem.

@@ -221,25 +221,31 @@ test("WhatsApp recusando envios seguidos: pausa a fila, avisa o Keller e não qu
   assert.ok(!p.enviados["1499991111"]);
 });
 
-test("contato novo: número recusa (bad-request) e o envio sai pelo LID; resposta pelo LID é reconhecida", async () => {
+test("contato novo: número recusa as chaves (bad-request); busca pelo LID, copia e manda pelo NÚMERO", async () => {
   const p = memoria.dados.prospeccao;
   p.fila = []; p.ligado = true; p.falhasSeguidas = 0;
   E.colocarNaFila([{ id: "of-lid", empresa: "Oficina LID", numero: "(14) 99444-5555", texto: TXT }]);
   const origSend = sock.sendMessage, origOn = sock.onWhatsApp;
+  const store = {};
+  sock.authState = { keys: { get: async (t, ids) => Object.fromEntries(ids.filter((i) => store[i]).map((i) => [i, store[i]])), set: async (d) => Object.assign(store, d.session) } };
+  sock.getUSyncDevices = async (jids) => [{ user: jids[0].split("@")[0], device: 0 }];
+  sock.assertSessions = async (jids) => {
+    for (const j of jids) {
+      if (j.endsWith("@s.whatsapp.net")) throw new Error("bad-request");
+      store[j.split("@")[0].split(":")[0] + ".0"] = "sessao-lid";
+    }
+    return true;
+  };
   const tentativas = [];
   sock.onWhatsApp = async (jid) => [{ exists: true, jid, lid: "148842192351470@lid" }];
-  sock.sendMessage = async (jid, conteudo, opt) => {
-    tentativas.push(jid);
-    if (jid.endsWith("@s.whatsapp.net") && jid !== "5514988324456@s.whatsapp.net") throw new Error("bad-request");
-    return origSend(jid, conteudo, opt);
-  };
+  sock.sendMessage = async (jid, conteudo, opt) => { tentativas.push(jid); return origSend(jid, conteudo, opt); };
   const t = Date.parse("2026-12-08T15:00:00Z");
   p.proximoEm = t;
   assert.equal(await E.passo(t), "enviado");
-  assert.deepStrictEqual(tentativas, ["148842192351470@lid"]);
-  const e = Object.values(p.enviados).find((x) => x.id === "of-lid");
-  assert.equal(e.status, "enviado");
-  assert.ok(E.leadDe(["148842192351470@lid"]), "resposta pelo LID acha o lead");
-  // sem LID: tenta pelo número normalmente
+  assert.deepStrictEqual(tentativas, ["5514994445555@s.whatsapp.net"], "manda pelo número, não pelo LID");
+  assert.equal(store["5514994445555.0"], "sessao-lid", "sessão do LID copiada para o número");
+  assert.ok(E.leadDe(["5514994445555@s.whatsapp.net"]));
+  assert.ok(E.leadDe(["148842192351470@lid"]), "resposta pelo LID também acha o lead");
   sock.onWhatsApp = origOn; sock.sendMessage = origSend;
+  delete sock.authState; delete sock.getUSyncDevices; delete sock.assertSessions;
 });

@@ -206,11 +206,15 @@ function criarEnvioProspeccao(o) {
         console.log(`📤 Prospecção: ${item.empresa} não tem WhatsApp nesse número.`);
         return "sem_whatsapp";
       }
-      // Desde 08/12/2026 o WhatsApp recusa ("bad-request") buscar as chaves de contato novo pelo número:
-      // manda pelo LID (identificador novo do WhatsApp) e, se não der, tenta pelo número.
+      // Desde 08/12/2026 o WhatsApp recusa ("bad-request") buscar as chaves de contato novo pelo número.
+      // Pedido do Keller: a conversa tem que aparecer com o NÚMERO no celular dele (pelo LID aparece
+      // "Usuário desconhecido"). Então: busca as chaves pelo LID, copia para o número e manda pelo número.
+      // Mandar pelo LID só se p.permitirLid = true (desligado).
+      if (lid) await prepararChavesPeloLid(jid, lid);
       let destino = null;
       let ultimo = null;
-      for (const d of [...new Set([lid, jid].filter(Boolean))]) {
+      const destinos = p.permitirLid ? [jid, lid] : [jid];
+      for (const d of [...new Set(destinos.filter(Boolean))]) {
         try {
           await o.enviar(d, { text: item.texto });
           destino = d;
@@ -328,6 +332,43 @@ function criarEnvioProspeccao(o) {
     if (!achado) return false;
     achado.e.kellerFalouEm = Date.now();
     salvar();
+    return true;
+  }
+
+  // Garante as chaves de criptografia do contato pelo número; se o WhatsApp recusar pelo número,
+  // busca pelo LID e grava a mesma sessão no endereço do número (a sessão é por aparelho da pessoa).
+  async function prepararChavesPeloLid(jid, lid) {
+    const s = o.sock();
+    if (!s?.assertSessions || !s?.getUSyncDevices || !s?.authState?.keys) return false;
+    const usuario = (x) => String(x).split("@")[0].split(":")[0];
+    const pn = usuario(jid);
+    const lu = usuario(lid);
+    let aparelhos = [];
+    try {
+      aparelhos = (await s.getUSyncDevices([jid], false, false)).map((d) => d.device || 0);
+    } catch {}
+    if (!aparelhos.length) aparelhos = [0];
+    const end = (u, d) => `${u}.${d || 0}`;
+    const chaves = s.authState.keys;
+    const tem = await chaves.get("session", aparelhos.map((d) => end(pn, d)));
+    if (aparelhos.every((d) => tem[end(pn, d)])) return false; // já tem sessão pelo número
+    try {
+      await s.assertSessions(aparelhos.map((d) => `${pn}${d ? ":" + d : ""}@s.whatsapp.net`), false);
+      return false; // o WhatsApp entregou pelo número
+    } catch (e) {
+      if (!/bad-request/i.test(String(e?.message))) throw e;
+    }
+    let lidAparelhos = [];
+    try {
+      lidAparelhos = (await s.getUSyncDevices([lid], false, false)).map((d) => d.device || 0);
+    } catch {}
+    if (!lidAparelhos.length) lidAparelhos = [0];
+    await s.assertSessions(lidAparelhos.map((d) => `${lu}${d ? ":" + d : ""}@lid`), true);
+    const doLid = await chaves.get("session", lidAparelhos.map((d) => end(lu, d)));
+    const copia = {};
+    for (const d of lidAparelhos) if (doLid[end(lu, d)]) copia[end(pn, d)] = doLid[end(lu, d)];
+    if (!Object.keys(copia).length) throw new Error("não consegui as chaves do contato nem pelo LID");
+    await chaves.set({ session: copia });
     return true;
   }
 
