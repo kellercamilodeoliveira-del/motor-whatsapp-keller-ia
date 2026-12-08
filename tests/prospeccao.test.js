@@ -220,3 +220,26 @@ test("WhatsApp recusando envios seguidos: pausa a fila, avisa o Keller e não qu
   assert.deepStrictEqual(rr.voltaram, ["es-texto"]);
   assert.ok(!p.enviados["1499991111"]);
 });
+
+test("contato novo: número recusa (bad-request) e o envio sai pelo LID; resposta pelo LID é reconhecida", async () => {
+  const p = memoria.dados.prospeccao;
+  p.fila = []; p.ligado = true; p.falhasSeguidas = 0;
+  E.colocarNaFila([{ id: "of-lid", empresa: "Oficina LID", numero: "(14) 99444-5555", texto: TXT }]);
+  const origSend = sock.sendMessage, origOn = sock.onWhatsApp;
+  const tentativas = [];
+  sock.onWhatsApp = async (jid) => [{ exists: true, jid, lid: "148842192351470@lid" }];
+  sock.sendMessage = async (jid, conteudo, opt) => {
+    tentativas.push(jid);
+    if (jid.endsWith("@s.whatsapp.net") && jid !== "5514988324456@s.whatsapp.net") throw new Error("bad-request");
+    return origSend(jid, conteudo, opt);
+  };
+  const t = Date.parse("2026-12-08T15:00:00Z");
+  p.proximoEm = t;
+  assert.equal(await E.passo(t), "enviado");
+  assert.deepStrictEqual(tentativas, ["148842192351470@lid"]);
+  const e = Object.values(p.enviados).find((x) => x.id === "of-lid");
+  assert.equal(e.status, "enviado");
+  assert.ok(E.leadDe(["148842192351470@lid"]), "resposta pelo LID acha o lead");
+  // sem LID: tenta pelo número normalmente
+  sock.onWhatsApp = origOn; sock.sendMessage = origSend;
+});

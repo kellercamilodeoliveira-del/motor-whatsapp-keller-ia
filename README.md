@@ -158,3 +158,6 @@ Atendente de IA no WhatsApp do Keller + envio automático pro Painel de Leads.
 - `#prospeccao repetir` (ou POST /prospeccao/controle {"acao":"repetir_erros"}) devolve para a fila as que deram erro.
 - GET /prospeccao/diagnostico (x-time-key): motivo de cada erro, fila com tentativas, pausa e último erro.
 - POST /prospeccao/controle (x-time-key) com {"acao": "parar" | "ligar" | "repetir_erros"}.
+- Desde 08/12/2026 o WhatsApp recusa ("bad-request") buscar as chaves de criptografia de contato NOVO pelo número
+  (5514...@s.whatsapp.net). O motor agora manda a prospecção pelo LID que o `onWhatsApp` devolve (…@lid) e, se falhar,
+  tenta pelo número. POST /prospeccao/testar {"numero", "usarLid"} (x-time-key) testa um número passo a passo SEM mandar mensagem.

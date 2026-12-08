@@ -187,11 +187,13 @@ function criarEnvioProspeccao(o) {
     const item = p.fila[0];
     try {
       let jid = o.paraJid(item.numero);
+      let lid = null;
       let existe = true;
       try {
         const [r] = (await o.sock().onWhatsApp(jid)) || [];
         existe = !!r?.exists;
         if (r?.jid) jid = r.jid;
+        if (r?.lid && String(r.lid).endsWith("@lid")) lid = r.lid;
       } catch (erro) {
         console.error("Prospecção: não consegui conferir se o número tem WhatsApp:", erro.message);
       }
@@ -204,11 +206,27 @@ function criarEnvioProspeccao(o) {
         console.log(`📤 Prospecção: ${item.empresa} não tem WhatsApp nesse número.`);
         return "sem_whatsapp";
       }
-      await o.enviar(jid, { text: item.texto });
-      const chaveReal = chaveNumero(jid.split("@")[0]);
+      // Desde 08/12/2026 o WhatsApp recusa ("bad-request") buscar as chaves de contato novo pelo número:
+      // manda pelo LID (identificador novo do WhatsApp) e, se não der, tenta pelo número.
+      let destino = null;
+      let ultimo = null;
+      for (const d of [...new Set([lid, jid].filter(Boolean))]) {
+        try {
+          await o.enviar(d, { text: item.texto });
+          destino = d;
+          break;
+        } catch (e) {
+          ultimo = e;
+          console.error(`Prospecção: envio para ${item.empresa} por ${d.endsWith("@lid") ? "LID" : "número"} falhou:`, e?.message);
+        }
+      }
+      if (!destino) throw ultimo || new Error("falha no envio");
+      if (lid) base.lid = lid;
+      const chaveReal = chaveNumero((destino === lid ? jid : destino).split("@")[0]);
       p.enviados[item.chave] = { ...base, status: "enviado", enviadoEm: agora, texto: item.texto };
       p.falhasSeguidas = 0;
       if (chaveReal && chaveReal !== item.chave) p.enviados[item.chave].chave2 = chaveReal;
+      if (lid) p.enviados[item.chave].chave3 = chaveNumero(lid.split("@")[0]); // resposta pode chegar pelo LID
       p.proximoEm = agora + aleatorio(INTERVALO_MIN_MS, INTERVALO_MAX_MS);
       salvar();
       console.log(`📤 Prospecção enviada para ${item.empresa} (${enviadosNoDia(p, h.data)}/${LIMITE_DIA} hoje).`);
@@ -250,7 +268,7 @@ function criarEnvioProspeccao(o) {
     const chaves = numeros.map(chaveNumero).filter((c) => c.length >= 8);
     for (const [k, e] of Object.entries(p.enviados)) {
       if (!e.enviadoEm) continue;
-      if (chaves.includes(k) || (e.chave2 && chaves.includes(e.chave2))) return { chave: k, e };
+      if (chaves.includes(k) || (e.chave2 && chaves.includes(e.chave2)) || (e.chave3 && chaves.includes(e.chave3))) return { chave: k, e };
     }
     return null;
   }
