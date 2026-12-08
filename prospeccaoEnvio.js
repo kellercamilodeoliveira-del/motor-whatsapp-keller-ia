@@ -363,7 +363,8 @@ function criarEnvioProspeccao(o) {
     let aparelhos = [];
     try {
       const d = await s.getUSyncDevices([jid], false, false);
-      aparelhos = d.map((x) => x.wireJid || `${x.user}${x.device ? ":" + x.device : ""}@${x.server || "s.whatsapp.net"}`);
+      const srv = jid.endsWith("@lid") ? "lid" : "s.whatsapp.net";
+      aparelhos = d.map((x) => x.wireJid || `${x.user}${x.device ? ":" + x.device : ""}@${x.server || srv}`);
       r.passos.push({ passo: "aparelhos", ok: true, aparelhos: d });
     } catch (e) { r.passos.push({ passo: "aparelhos", ok: false, ...detalheErro(e) }); }
     try {
