@@ -249,3 +249,12 @@ test("contato novo: número recusa as chaves (bad-request); busca pelo LID, copi
   sock.onWhatsApp = origOn; sock.sendMessage = origSend;
   delete sock.authState; delete sock.getUSyncDevices; delete sock.assertSessions;
 });
+
+test("remover da fila pelo id", () => {
+  const p = memoria.dados.prospeccao;
+  p.fila = [];
+  E.colocarNaFila([{ id: "of-carro", empresa: "Oficina de Carro", numero: "(14) 99777-1212", texto: TXT }, { id: "lo-fica", empresa: "Transp Fica", numero: "(14) 99777-3434", texto: TXT }]);
+  const r = E.removerDaFila(["of-carro"]);
+  assert.deepStrictEqual(r.removidos, ["of-carro"]);
+  assert.deepStrictEqual(p.fila.map((f) => f.id), ["lo-fica"]);
+});

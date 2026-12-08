@@ -390,6 +390,18 @@ function criarEnvioProspeccao(o) {
     return { voltaram, liberadas, ...resumo() };
   }
 
+  // Tira empresas da fila (não manda), pelo id.
+  function removerDaFila(ids) {
+    const p = estado();
+    if (!p) return { erro: "Motor ainda iniciando." };
+    const alvo = new Set((ids || []).map(String));
+    const antes = p.fila.length;
+    const removidos = p.fila.filter((f) => alvo.has(f.id)).map((f) => f.id);
+    p.fila = p.fila.filter((f) => !alvo.has(f.id));
+    if (p.fila.length !== antes) salvar();
+    return { removidos, ...resumo() };
+  }
+
   function ligar(on) {
     const p = estado();
     if (!p) return { erro: "Motor ainda iniciando." };
@@ -484,7 +496,7 @@ function criarEnvioProspeccao(o) {
     );
   }
 
-  return { colocarNaFila, listaPublica, resumo, passo, tratarResposta, kellerFalou, comando, leadDe, repetirErros, ligar, diagnostico, testarNumero };
+  return { colocarNaFila, listaPublica, resumo, passo, tratarResposta, kellerFalou, comando, leadDe, repetirErros, ligar, diagnostico, testarNumero, removerDaFila };
 }
 
 function registrarProspeccao(app, envio, chaveDoTimeOk) {
@@ -523,7 +535,8 @@ function registrarProspeccao(app, envio, chaveDoTimeOk) {
     if (acao === "parar") r = envio.ligar(false);
     else if (acao === "ligar") r = envio.ligar(true);
     else if (acao === "repetir_erros") r = envio.repetirErros();
-    else return res.status(400).json({ erro: "acao: parar | ligar | repetir_erros" });
+    else if (acao === "remover") r = envio.removerDaFila(req.body?.ids);
+    else return res.status(400).json({ erro: "acao: parar | ligar | repetir_erros | remover" });
     if (r.erro) return res.status(503).json(r);
     res.json({ ok: true, ...r });
   });
