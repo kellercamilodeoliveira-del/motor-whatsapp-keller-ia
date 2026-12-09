@@ -166,3 +166,11 @@ Atendente de IA no WhatsApp do Keller + envio automático pro Painel de Leads.
   próprio Keller — os reenvios falhavam e o celular dele ficava "Aguardando mensagem". `scripts/patch-baileys.js`
   (postinstall e ao iniciar) faz o `assertSessions` do Baileys chamar `lidFallback.js` nesse erro: busca as chaves pelo
   LID e grava a sessão no número. Tudo (atendente, Ponto, prospecção) continua mandando pelo número.
+
+## Quadro de Tarefas (apps/tarefas)
+
+- `POST /tarefas/aviso` com `{ equipe, tarefa, motivo, token }` (token = login Firebase de quem criou a tarefa).
+- O motor lê a tarefa e a equipe no Firestore **com o login da pessoa** (as regras do Firebase decidem) e manda no
+  WhatsApp do responsável: título, prazo, primeiro lembrete, quem criou, equipe e o link do quadro.
+- O WhatsApp de cada pessoa fica em `os_oficinas/{equipe}.membros[].wa` (o Keller cadastra no painel do app).
+- Um aviso por tarefa e responsável; no máximo 300 avisos por equipe por dia.
