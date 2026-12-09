@@ -33,7 +33,8 @@ test("rota recusa pedido sem login válido e aceita o formato certo", async () =
   global.fetch = async (u, o) => (String(u).includes("firestore") ? { ok: false, status: 403 } : orig(u, o));
   const r = await post({ equipe: "equipe-do-thiago-ab12", tarefa: "tabc123", token: tokenFalso });
   global.fetch = orig;
-  assert.strictEqual(r.status, 202);
+  assert.strictEqual(r.status, 200);
+  assert.strictEqual((await r.json()).motivo, "tarefa_nao_encontrada");
   srv.close();
 });
 
@@ -92,6 +93,41 @@ test("sincronizar guarda os lembretes futuros e apaga quando a tarefa some", asy
   await post();
   await new Promise((r) => setTimeout(r, 100));
   assert.deepStrictEqual(Object.keys(mem.dados.tarefasLembretes), []);
+  global.fetch = orig;
+  srv.close();
+});
+
+test("aviso conta o motivo quando não manda e busca o WhatsApp no cadastro da pessoa", async () => {
+  const S = (v) => ({ stringValue: v });
+  let waCadastro = "";
+  const docs = {
+    "os_oficinas/eq-thiago-ab12/tarefas/tabc123": { t: S("Comprar luvas"), resp: S("U1"), col: S("todo") },
+    "os_oficinas/eq-thiago-ab12": { tipo: S("quadro"), nome: S("Equipe do Thiago"), status: S("ativo"), membros: { arrayValue: { values: [
+      { mapValue: { fields: { uid: S("U1"), nome: S("Thiago"), ativo: { booleanValue: true } } } } ] } } },
+  };
+  const orig = global.fetch;
+  global.fetch = async (u, o) => {
+    const s = String(u);
+    if (!s.includes("firestore")) return orig(u, o);
+    const c = s.split("/documents/")[1].split("?")[0];
+    if (c === "os_usuarios/U1") return waCadastro ? { ok: true, status: 200, json: async () => ({ fields: { wa: S(waCadastro) } }) } : { ok: false, status: 403 };
+    return docs[c] ? { ok: true, status: 200, json: async () => ({ fields: docs[c] }) } : { ok: false, status: 404 };
+  };
+  const enviados = [];
+  const app = express();
+  app.use("/tarefas", express.text({ type: "text/plain" }));
+  app.use(express.json());
+  registrarTarefas(app, { enviar: async (j, m) => enviados.push([j, m.text]), paraJid: (n) => n, estaConectado: () => true });
+  const srv = app.listen(0);
+  const url = `http://127.0.0.1:${srv.address().port}/tarefas/aviso`;
+  const token = "a".repeat(60) + "." + "b".repeat(60) + "." + "c".repeat(20);
+  const corpo = JSON.stringify({ equipe: "eq-thiago-ab12", tarefa: "tabc123", token });
+  let r = await (await orig(url, { method: "POST", headers: { "Content-Type": "text/plain" }, body: corpo })).json();
+  assert.deepStrictEqual([r.enviado, r.motivo, r.nome], [false, "sem_whatsapp", "Thiago"]);
+  waCadastro = "14999998888";
+  r = await (await orig(url, { method: "POST", headers: { "Content-Type": "text/plain" }, body: corpo })).json();
+  assert.deepStrictEqual([r.enviado, r.motivo], [true, "enviado"]);
+  assert.strictEqual(enviados[0][0], "14999998888");
   global.fetch = orig;
   srv.close();
 });

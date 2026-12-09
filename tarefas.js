@@ -122,6 +122,9 @@ function registrarTarefas(app, { enviar, paraJid, estaConectado, memoria }) {
   const contagem = new Map(); // equipe|dia -> quantas
 
   app.use("/tarefas", (req, res, next) => {
+    if (typeof req.body === "string" && req.body) {
+      try { req.body = JSON.parse(req.body); } catch { req.body = {}; }
+    }
     const origem = req.headers.origin;
     if (ORIGENS.includes(origem)) {
       res.set("Access-Control-Allow-Origin", origem);
@@ -139,26 +142,54 @@ function registrarTarefas(app, { enviar, paraJid, estaConectado, memoria }) {
     return estaConectado();
   }
 
+  // Acha o responsável e o WhatsApp dele. O número fica na equipe (membros[].wa); se faltar lá e quem
+  // chamou for o administrador, busca no cadastro da pessoa (os_usuarios), que só ele consegue ler.
+  async function responsavel(eq, t, token) {
+    const membro = (eq.membros || []).find((m) => m && m.uid === t.resp && m.ativo !== false);
+    if (!membro) return null;
+    let wa = soNumeros(membro.wa);
+    if (wa.length < 10) {
+      const p = await lerComLogin(`os_usuarios/${t.resp}`, token).catch(() => null);
+      if (p && soNumeros(p.wa).length >= 10) wa = soNumeros(p.wa);
+    }
+    return { ...membro, wa };
+  }
+
+  // Devolve o que aconteceu, pra o app mostrar: { enviado, motivo, nome }
   async function processar(equipe, tarefa, motivo, token) {
     const t = await lerComLogin(`os_oficinas/${equipe}/tarefas/${tarefa}`, token);
-    if (!t || !t.resp || !String(t.t || "").trim()) return;
+    if (!t) return { enviado: false, motivo: "tarefa_nao_encontrada" };
+    if (!String(t.t || "").trim()) return { enviado: false, motivo: "sem_titulo" };
+    if (!t.resp) return { enviado: false, motivo: "sem_responsavel" };
     const eq = await lerComLogin(`os_oficinas/${equipe}`, token);
-    if (!eq || eq.tipo !== "quadro" || !liberada(eq)) return;
-    const membro = (eq.membros || []).find((m) => m && m.uid === t.resp && m.ativo !== false);
-    if (!membro || soNumeros(membro.wa).length < 10) return;
+    if (!eq || eq.tipo !== "quadro") return { enviado: false, motivo: "equipe_nao_encontrada" };
+    if (!liberada(eq)) return { enviado: false, motivo: "equipe_bloqueada" };
+    const membro = await responsavel(eq, t, token);
+    if (!membro) return { enviado: false, motivo: "responsavel_fora_da_equipe" };
+    if (membro.wa.length < 10) return { enviado: false, motivo: "sem_whatsapp", nome: membro.nome };
     const chave = `${equipe}|${tarefa}|${t.resp}`;
-    if (jaEnviados.has(chave)) return;
-    jaEnviados.set(chave, Date.now());
-    if (jaEnviados.size > 5000) jaEnviados.delete(jaEnviados.keys().next().value);
+    if (jaEnviados.has(chave)) return { enviado: true, motivo: "ja_enviado", nome: membro.nome };
     const dia = new Date().toLocaleDateString("pt-BR", { timeZone: FUSO });
     const cont = `${equipe}|${dia}`;
     const n = (contagem.get(cont) || 0) + 1;
     contagem.set(cont, n);
     if (contagem.size > 2000) contagem.delete(contagem.keys().next().value);
-    if (n > LIMITE_DIA_EQUIPE) return console.log(`⚠️ Tarefas: limite diário de avisos atingido em ${equipe}.`);
-    if (!(await esperarConexao(120000))) return console.log("⚠️ Tarefas: WhatsApp desconectado, aviso não enviado.");
-    await enviar(paraJid(membro.wa), { text: montarMensagem({ eq, t, membro, motivo }) });
+    if (n > LIMITE_DIA_EQUIPE) {
+      console.log(`⚠️ Tarefas: limite diário de avisos atingido em ${equipe}.`);
+      return { enviado: false, motivo: "limite_do_dia", nome: membro.nome };
+    }
+    jaEnviados.set(chave, Date.now()); // trava antes de esperar, pra não mandar duas vezes
+    if (jaEnviados.size > 5000) jaEnviados.delete(jaEnviados.keys().next().value);
+    try {
+      if (!(await esperarConexao(20000))) throw new Error("WhatsApp desconectado");
+      await enviar(paraJid(membro.wa), { text: montarMensagem({ eq, t, membro, motivo }) });
+    } catch (e) {
+      jaEnviados.delete(chave); // deixa tentar de novo
+      console.log(`⚠️ Tarefas: aviso não enviado para ${membro.nome}: ${e.message}`);
+      return { enviado: false, motivo: "whatsapp_desconectado", nome: membro.nome };
+    }
     console.log(`📋 Tarefas: aviso enviado para ${membro.nome} (${equipe}).`);
+    return { enviado: true, motivo: "enviado", nome: membro.nome };
   }
 
   // Refaz os lembretes guardados de uma tarefa a partir do que está no Firebase agora.
@@ -179,7 +210,7 @@ function registrarTarefas(app, { enviar, paraJid, estaConectado, memoria }) {
     const eq = await lerComLogin(`os_oficinas/${equipe}`, token);
     if (!eq || eq.tipo !== "quadro") return;
     limpar();
-    const membro = (eq.membros || []).find((x) => x && x.uid === t.resp && x.ativo !== false);
+    const membro = t.resp ? await responsavel(eq, t, token) : null;
     const agora = Date.now();
     let n = Object.keys(lista).filter((k) => k.startsWith(`${equipe}|`)).length;
     if (t.col !== "done" && liberada(eq) && membro && soNumeros(membro.wa).length >= 10 && String(t.t || "").trim()) {
@@ -226,12 +257,16 @@ function registrarTarefas(app, { enviar, paraJid, estaConectado, memoria }) {
     sincronizar(equipe, tarefa, token).catch((e) => console.error("Tarefas: erro nos lembretes:", e.message));
   });
 
-  app.post("/tarefas/aviso", (req, res) => {
+  app.post("/tarefas/aviso", async (req, res) => {
     const { equipe, tarefa, motivo, token } = req.body || {};
     if (!dadosValidos(equipe, tarefa, token)) return res.status(400).json({ erro: "Dados inválidos." });
-    res.status(202).json({ ok: true });
-    processar(equipe, tarefa, motivo === "responsavel" ? "responsavel" : "nova", token)
-      .catch((e) => console.error("Tarefas: erro no aviso:", e.message));
+    try {
+      const r = await processar(equipe, tarefa, motivo === "responsavel" ? "responsavel" : "nova", token);
+      res.status(200).json({ ok: true, ...r });
+    } catch (e) {
+      console.error("Tarefas: erro no aviso:", e.message);
+      res.status(200).json({ ok: false, enviado: false, motivo: "erro" });
+    }
   });
 }
 

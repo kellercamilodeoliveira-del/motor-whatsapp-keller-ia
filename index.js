@@ -1413,6 +1413,7 @@ app.post("/time/reiniciar", async (req, res) => {
 registrarPonto(app, { enviar, paraJid, estaConectado: () => statusConexao === "conectado" && !!sock, memoria: () => memoria });
 
 // Quadro de Tarefas: avisa no WhatsApp quem ficou responsável por uma tarefa nova e manda os lembretes na hora marcada.
+app.use("/tarefas", express.text({ type: "text/plain", limit: "20kb" }));
 registrarTarefas(app, { enviar, paraJid, estaConectado: () => statusConexao === "conectado" && !!sock, memoria: () => memoria });
 
 // Vigia de Sistemas: confere os sites a cada 5 min e avisa o Keller se algum cair ou voltar.
