@@ -36,3 +36,62 @@ test("rota recusa pedido sem login válido e aceita o formato certo", async () =
   assert.strictEqual(r.status, 202);
   srv.close();
 });
+
+test("quandoDe usa o horário de Brasília", () => {
+  assert.strictEqual(_teste.quandoDe("2026-12-10T09:00"), Date.parse("2026-12-10T12:00:00Z"));
+  assert.ok(Number.isNaN(_teste.quandoDe("x")));
+});
+
+test("aviso e lembrete trazem como instalar o app", () => {
+  const eq = { nome: "Equipe do Thiago" }, t = { t: "Tarefa", prazo: "2026-12-10" }, membro = { nome: "Thiago" };
+  assert.match(_teste.montarMensagem({ eq, t, membro, motivo: "nova" }), /Adicionar à Tela de Início/);
+  const l = _teste.montarLembrete({ eq, t, membro, lem: { txt: "Ligar para o cliente" } });
+  assert.match(l, /Lembrete de tarefa/);
+  assert.match(l, /Ligar para o cliente/);
+  assert.match(l, /Instalar app/);
+});
+
+test("sincronizar guarda os lembretes futuros e apaga quando a tarefa some", async () => {
+  const S = (v) => ({ stringValue: v });
+  const futuro = new Date(Date.now() + 3 * 864e5);
+  const qd = futuro.toLocaleString("sv-SE", { timeZone: "America/Sao_Paulo" }).slice(0, 16).replace(" ", "T");
+  let tarefaExiste = true;
+  const docs = {
+    "os_oficinas/eq-thiago-ab12/tarefas/tabc123": () => ({ fields: { t: S("Enviar orçamento"), resp: S("U1"), col: S("todo"), lem: { arrayValue: { values: [
+      { mapValue: { fields: { id: S("l1"), qd: S(qd), txt: S("Ligar antes"), ok: { booleanValue: false } } } },
+      { mapValue: { fields: { id: S("l2"), qd: S("2020-01-01T09:00"), txt: S("Velho"), ok: { booleanValue: false } } } },
+    ] } } } }),
+    "os_oficinas/eq-thiago-ab12": () => ({ fields: { tipo: S("quadro"), nome: S("Equipe do Thiago"), status: S("ativo"), membros: { arrayValue: { values: [
+      { mapValue: { fields: { uid: S("U1"), nome: S("Thiago"), wa: S("14999998888"), ativo: { booleanValue: true } } } },
+    ] } } } }),
+  };
+  const orig = global.fetch;
+  global.fetch = async (u, o) => {
+    const s = String(u);
+    if (!s.includes("firestore")) return orig(u, o);
+    const caminho = s.split("/documents/")[1].split("?")[0];
+    if (caminho.includes("tarefas") && !tarefaExiste) return { ok: false, status: 404 };
+    const f = docs[caminho];
+    return f ? { ok: true, status: 200, json: async () => f() } : { ok: false, status: 404 };
+  };
+  const mem = { dados: {}, salvar: () => {} };
+  const app = express();
+  app.use(express.json());
+  registrarTarefas(app, { enviar: async () => {}, paraJid: (n) => n, estaConectado: () => false, memoria: () => mem });
+  const srv = app.listen(0);
+  const url = `http://127.0.0.1:${srv.address().port}/tarefas/sincronizar`;
+  const token = "a".repeat(60) + "." + "b".repeat(60) + "." + "c".repeat(20);
+  const post = () => orig(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ equipe: "eq-thiago-ab12", tarefa: "tabc123", token }) });
+  assert.strictEqual((await post()).status, 202);
+  await new Promise((r) => setTimeout(r, 100));
+  const ks = Object.keys(mem.dados.tarefasLembretes);
+  assert.deepStrictEqual(ks, ["eq-thiago-ab12|tabc123|l1"]);
+  assert.strictEqual(mem.dados.tarefasLembretes[ks[0]].wa, "14999998888");
+  assert.match(mem.dados.tarefasLembretes[ks[0]].texto, /Ligar antes/);
+  tarefaExiste = false;
+  await post();
+  await new Promise((r) => setTimeout(r, 100));
+  assert.deepStrictEqual(Object.keys(mem.dados.tarefasLembretes), []);
+  global.fetch = orig;
+  srv.close();
+});

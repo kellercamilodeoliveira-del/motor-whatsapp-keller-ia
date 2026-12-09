@@ -6,7 +6,7 @@
 const fsdb = require("./firestore");
 
 const DOC = process.env.MEMORIA_DOC || "config/atendenteMemoria";
-const CAMPOS = ["conhecimento", "pendencias", "pausas", "ajustes", "apresentados", "enviadas", "sistemas", "alteracoes", "pontoEquipe", "pontoAvisos", "vigia", "conversas", "prospeccao"];
+const CAMPOS = ["conhecimento", "pendencias", "pausas", "ajustes", "apresentados", "enviadas", "sistemas", "alteracoes", "pontoEquipe", "pontoAvisos", "vigia", "conversas", "prospeccao", "tarefasLembretes"];
 
 async function carregarMemoria(cofre) {
   const dados = {
@@ -22,6 +22,7 @@ async function carregarMemoria(cofre) {
     vigia: {}, // Vigia de Sistemas: { sites: [{ nome, url }], estado: url -> { ok, falhas, caiuEm, ... }, apresentado }
     conversas: {}, // jid -> { linhas[], novas, nome, numero } — conversas dos clientes "Keller aprova" (sobrevivem a reinício)
     prospeccao: {}, // envio automático de prospecção: { ligado, fila[], enviados: chave -> {id, empresa, status, enviadoEm, ...}, proximoEm }
+    tarefasLembretes: {}, // Quadro de Tarefas: "equipe|tarefa|lembrete" -> { quando (ms), wa, nome, texto }
     alteracoes: {}, // id -> pedido de alteração { jid, numero, nome, cliente, sistema, pedido, status, linkTeste, historico[], criadoEm, atualizadoEm }
   };
 

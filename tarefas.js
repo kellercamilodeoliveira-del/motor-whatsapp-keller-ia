@@ -8,6 +8,11 @@
  *   Ninguém de fora consegue disparar mensagem, e nada do texto vem do app.
  * - O WhatsApp de cada pessoa fica na equipe (os_oficinas/{equipe}.membros[].wa),
  *   cadastrado pelo Keller no painel de administrador.
+ *
+ * Lembretes com data e hora: sempre que a tarefa muda, o app chama
+ * POST /tarefas/sincronizar com { equipe, tarefa, token }. O motor lê a tarefa com o login,
+ * guarda os lembretes que faltam (memória criptografada, sobrevive a reinício) e, na hora
+ * marcada, manda no WhatsApp do responsável. Tarefa concluída ou apagada = lembretes cancelados.
  */
 const PROJETO = "escritorio-c3acb";
 const API_KEY_FIREBASE = "AIzaSyBZyZ4Dqs0BI5VSsm3HB2TNGpk7Z7330CE";
@@ -16,6 +21,13 @@ const ORIGENS = ["https://kellercamilodeoliveira-del.github.io", "http://localho
 const SITE = "https://kellercamilodeoliveira-del.github.io/apps/tarefas/";
 const LIMITE_DIA_EQUIPE = 300; // trava contra abuso
 const FUSO = "America/Sao_Paulo";
+const ATRASO_MAX_MS = 12 * 60 * 60 * 1000; // lembrete perdido há mais de 12h (motor fora do ar) não é mais mandado
+const LIMITE_LEMBRETES_EQUIPE = 500;
+const INSTALAR = [
+  "📲 *Para usar como aplicativo:* abra o link no celular e",
+  "• Android (Chrome): toque nos 3 pontinhos › *Instalar app*",
+  "• iPhone (Safari): toque em Compartilhar › *Adicionar à Tela de Início*",
+].join("\n");
 
 function valor(v) {
   if (v == null) return null;
@@ -34,12 +46,20 @@ function campos(f) {
   for (const k in f) o[k] = valor(f[k]);
   return o;
 }
-async function lerComLogin(caminho, token) {
+async function lerComLoginStatus(caminho, token) {
   const r = await fetch(`${BASE}/${caminho}?key=${API_KEY_FIREBASE}`, { headers: { Authorization: `Bearer ${token}` } });
-  if (!r.ok) return null; // 401/403 = login inválido ou sem permissão; 404 = não existe
+  if (!r.ok) return { status: r.status, dados: null }; // 401/403 = login inválido ou sem permissão; 404 = não existe
   const d = await r.json();
-  return campos(d.fields || {});
+  return { status: 200, dados: campos(d.fields || {}) };
 }
+async function lerComLogin(caminho, token) {
+  return (await lerComLoginStatus(caminho, token)).dados;
+}
+// "2026-12-10T09:00" no horário de Brasília -> milissegundos
+const quandoDe = (qd) => {
+  const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/.exec(String(qd || ""));
+  return m ? Date.parse(`${m[1]}T${m[2]}:00-03:00`) : NaN;
+};
 
 const soNumeros = (v) => String(v || "").replace(/\D/g, "");
 const dataBR = (s) => {
@@ -67,10 +87,37 @@ function montarMensagem({ eq, t, membro, motivo }) {
   linhas.push(`👥 Equipe: ${eq.nome}`);
   linhas.push("");
   linhas.push(`Abrir o quadro: ${SITE}`);
+  linhas.push("");
+  linhas.push(INSTALAR);
   return linhas.join("\n");
 }
 
-function registrarTarefas(app, { enviar, paraJid, estaConectado }) {
+function montarLembrete({ eq, t, membro, lem }) {
+  const linhas = ["⏰ *Lembrete de tarefa*", `Olá, ${membro.nome}!`, ""];
+  linhas.push(`*${String(t.t).trim()}*`);
+  linhas.push(`🔔 ${lem.txt}`);
+  if (t.prazo) linhas.push(`📅 Prazo: ${dataBR(t.prazo)}`);
+  linhas.push(`👥 Equipe: ${eq.nome}`);
+  linhas.push("");
+  linhas.push(`Abrir o quadro: ${SITE}`);
+  linhas.push("");
+  linhas.push(INSTALAR);
+  return linhas.join("\n");
+}
+
+function dadosValidos(equipe, tarefa, token) {
+  return /^[a-z0-9-]{3,60}$/.test(String(equipe || "")) &&
+    /^[A-Za-z0-9]{6,40}$/.test(String(tarefa || "")) &&
+    typeof token === "string" && token.length >= 100 && token.length <= 4000 && token.split(".").length === 3;
+}
+
+function registrarTarefas(app, { enviar, paraJid, estaConectado, memoria }) {
+  const agenda = () => {
+    const m = memoria && memoria();
+    if (!m) return null;
+    if (!m.dados.tarefasLembretes) m.dados.tarefasLembretes = {};
+    return m;
+  };
   const jaEnviados = new Map(); // equipe|tarefa|responsável -> quando
   const contagem = new Map(); // equipe|dia -> quantas
 
@@ -114,19 +161,78 @@ function registrarTarefas(app, { enviar, paraJid, estaConectado }) {
     console.log(`📋 Tarefas: aviso enviado para ${membro.nome} (${equipe}).`);
   }
 
+  // Refaz os lembretes guardados de uma tarefa a partir do que está no Firebase agora.
+  async function sincronizar(equipe, tarefa, token) {
+    const m = agenda();
+    if (!m) return;
+    const lista = m.dados.tarefasLembretes;
+    const prefixo = `${equipe}|${tarefa}|`;
+    const limpar = () => {
+      let mudou = false;
+      for (const k of Object.keys(lista)) if (k.startsWith(prefixo)) { delete lista[k]; mudou = true; }
+      return mudou;
+    };
+    const r = await lerComLoginStatus(`os_oficinas/${equipe}/tarefas/${tarefa}`, token);
+    if (r.status === 404) { if (limpar()) m.salvar("tarefasLembretes"); return; } // tarefa apagada
+    if (!r.dados) return; // login inválido ou sem permissão: não mexe em nada
+    const t = r.dados;
+    const eq = await lerComLogin(`os_oficinas/${equipe}`, token);
+    if (!eq || eq.tipo !== "quadro") return;
+    limpar();
+    const membro = (eq.membros || []).find((x) => x && x.uid === t.resp && x.ativo !== false);
+    const agora = Date.now();
+    let n = Object.keys(lista).filter((k) => k.startsWith(`${equipe}|`)).length;
+    if (t.col !== "done" && liberada(eq) && membro && soNumeros(membro.wa).length >= 10 && String(t.t || "").trim()) {
+      for (const lem of t.lem || []) {
+        if (!lem || lem.ok || !lem.id || !lem.txt) continue;
+        const quando = quandoDe(lem.qd);
+        if (!(quando > agora - 60000)) continue;
+        if (++n > LIMITE_LEMBRETES_EQUIPE) break;
+        lista[`${prefixo}${lem.id}`] = { quando, wa: soNumeros(membro.wa), nome: membro.nome, equipe, texto: montarLembrete({ eq, t, membro, lem }) };
+      }
+    }
+    m.salvar("tarefasLembretes");
+  }
+
+  // A cada 30 s manda os lembretes que chegaram na hora.
+  let mandando = false;
+  setInterval(async () => {
+    const m = agenda();
+    if (!m || mandando || !estaConectado()) return;
+    mandando = true;
+    try {
+      const lista = m.dados.tarefasLembretes, agora = Date.now();
+      for (const [k, l] of Object.entries(lista)) {
+        if (!l || l.quando > agora) continue;
+        delete lista[k];
+        m.salvar("tarefasLembretes");
+        if (agora - l.quando > ATRASO_MAX_MS) continue;
+        try {
+          await enviar(paraJid(l.wa), { text: l.texto });
+          console.log(`⏰ Tarefas: lembrete enviado para ${l.nome} (${l.equipe}).`);
+        } catch (e) {
+          console.error("Tarefas: erro ao mandar lembrete:", e.message);
+        }
+      }
+    } finally {
+      mandando = false;
+    }
+  }, 30000).unref?.();
+
+  app.post("/tarefas/sincronizar", (req, res) => {
+    const { equipe, tarefa, token } = req.body || {};
+    if (!dadosValidos(equipe, tarefa, token)) return res.status(400).json({ erro: "Dados inválidos." });
+    res.status(202).json({ ok: true });
+    sincronizar(equipe, tarefa, token).catch((e) => console.error("Tarefas: erro nos lembretes:", e.message));
+  });
+
   app.post("/tarefas/aviso", (req, res) => {
     const { equipe, tarefa, motivo, token } = req.body || {};
-    if (
-      !/^[a-z0-9-]{3,60}$/.test(String(equipe || "")) ||
-      !/^[A-Za-z0-9]{6,40}$/.test(String(tarefa || "")) ||
-      typeof token !== "string" || token.length < 100 || token.length > 4000 || token.split(".").length !== 3
-    ) {
-      return res.status(400).json({ erro: "Dados inválidos." });
-    }
+    if (!dadosValidos(equipe, tarefa, token)) return res.status(400).json({ erro: "Dados inválidos." });
     res.status(202).json({ ok: true });
     processar(equipe, tarefa, motivo === "responsavel" ? "responsavel" : "nova", token)
       .catch((e) => console.error("Tarefas: erro no aviso:", e.message));
   });
 }
 
-module.exports = { registrarTarefas, _teste: { montarMensagem, campos } };
+module.exports = { registrarTarefas, _teste: { montarMensagem, montarLembrete, campos, quandoDe } };

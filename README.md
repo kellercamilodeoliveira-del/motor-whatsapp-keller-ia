@@ -174,3 +174,7 @@ Atendente de IA no WhatsApp do Keller + envio automático pro Painel de Leads.
   WhatsApp do responsável: título, prazo, primeiro lembrete, quem criou, equipe e o link do quadro.
 - O WhatsApp de cada pessoa fica em `os_oficinas/{equipe}.membros[].wa` (o Keller cadastra no painel do app).
 - Um aviso por tarefa e responsável; no máximo 300 avisos por equipe por dia.
+- Lembretes com data e hora: `POST /tarefas/sincronizar` com `{ equipe, tarefa, token }` (o app chama sempre que a tarefa muda).
+  O motor guarda os lembretes que faltam em `tarefasLembretes` (memória criptografada) e manda no WhatsApp do
+  responsável na hora marcada (confere a cada 30 s). Tarefa concluída, apagada ou lembrete marcado = cancelado.
+- As mensagens levam o link do quadro e o passo a passo para instalar como aplicativo (Android e iPhone).

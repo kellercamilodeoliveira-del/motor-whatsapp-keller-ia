@@ -1412,8 +1412,8 @@ app.post("/time/reiniciar", async (req, res) => {
 // Ponto Eletrônico: comprovante de cada batida no WhatsApp do colaborador e do gestor.
 registrarPonto(app, { enviar, paraJid, estaConectado: () => statusConexao === "conectado" && !!sock, memoria: () => memoria });
 
-// Quadro de Tarefas: avisa no WhatsApp quem ficou responsável por uma tarefa nova.
-registrarTarefas(app, { enviar, paraJid, estaConectado: () => statusConexao === "conectado" && !!sock });
+// Quadro de Tarefas: avisa no WhatsApp quem ficou responsável por uma tarefa nova e manda os lembretes na hora marcada.
+registrarTarefas(app, { enviar, paraJid, estaConectado: () => statusConexao === "conectado" && !!sock, memoria: () => memoria });
 
 // Vigia de Sistemas: confere os sites a cada 5 min e avisa o Keller se algum cair ou voltar.
 // DESLIGADO a pedido do Keller (13/11/2026). Pra religar, troque para true.
