@@ -179,4 +179,5 @@ Atendente de IA no WhatsApp do Keller + envio automático pro Painel de Leads.
 - Lembretes com data e hora: `POST /tarefas/sincronizar` com `{ equipe, tarefa, token }` (o app chama sempre que a tarefa muda).
   O motor guarda os lembretes que faltam em `tarefasLembretes` (memória criptografada) e manda no WhatsApp do
   responsável na hora marcada (confere a cada 30 s). Tarefa concluída, apagada ou lembrete marcado = cancelado.
+- Elogios: `POST /tarefas/elogio` com `{ equipe, tarefa, elogio, token }`. O motor acha o elogio (joinha, parabéns, mandou bem + texto) na tarefa e manda no WhatsApp de quem fez a tarefa, com o nome de quem elogiou. Não manda se a pessoa elogiou a própria tarefa.
 - As mensagens levam o link do quadro e o passo a passo para instalar como aplicativo (Android e iPhone).

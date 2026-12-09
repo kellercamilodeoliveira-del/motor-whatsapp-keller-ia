@@ -131,3 +131,39 @@ test("aviso conta o motivo quando não manda e busca o WhatsApp no cadastro da p
   global.fetch = orig;
   srv.close();
 });
+
+test("elogio vai para o WhatsApp de quem fez a tarefa, com nome de quem elogiou", async () => {
+  const S = (v) => ({ stringValue: v });
+  const docs = {
+    "os_oficinas/eq-ssma-ab12/tarefas/tabc123": { t: S("Inspeção da frente 3"), resp: S("U1"), col: S("done"), elog: { arrayValue: { values: [
+      { mapValue: { fields: { id: S("e1"), tipo: S("parabens"), por: S("Thiago"), porUid: S("U9"), txt: S("Ficou excelente, meninas!") } } },
+      { mapValue: { fields: { id: S("e2"), tipo: S("joinha"), por: S("Ana"), porUid: S("U1") } } } ] } } },
+    "os_oficinas/eq-ssma-ab12": { tipo: S("quadro"), nome: S("SSMA"), status: S("ativo"), membros: { arrayValue: { values: [
+      { mapValue: { fields: { uid: S("U1"), nome: S("Ana"), wa: S("14999998888"), ativo: { booleanValue: true } } } } ] } } },
+  };
+  const orig = global.fetch;
+  global.fetch = async (u, o) => {
+    const s = String(u);
+    if (!s.includes("firestore")) return orig(u, o);
+    const c = s.split("/documents/")[1].split("?")[0];
+    return docs[c] ? { ok: true, status: 200, json: async () => ({ fields: docs[c] }) } : { ok: false, status: 404 };
+  };
+  const enviados = [];
+  const app = express();
+  app.use("/tarefas", express.text({ type: "text/plain" }));
+  registrarTarefas(app, { enviar: async (j, m) => enviados.push([j, m.text]), paraJid: (n) => n, estaConectado: () => true });
+  const srv = app.listen(0);
+  const url = `http://127.0.0.1:${srv.address().port}/tarefas/elogio`;
+  const token = "a".repeat(60) + "." + "b".repeat(60) + "." + "c".repeat(20);
+  const ir = (elogio) => orig(url, { method: "POST", headers: { "Content-Type": "text/plain" }, body: JSON.stringify({ equipe: "eq-ssma-ab12", tarefa: "tabc123", elogio, token }) }).then((r) => r.json());
+  const r = await ir("e1");
+  assert.deepStrictEqual([r.enviado, r.nome], [true, "Ana"]);
+  assert.match(enviados[0][1], /Thiago mandou 👏 parabéns pela tarefa/);
+  assert.match(enviados[0][1], /Ficou excelente, meninas!/);
+  assert.match(enviados[0][1], /Equipe: SSMA/);
+  assert.strictEqual((await ir("e2")).motivo, "proprio");
+  assert.strictEqual((await ir("e1")).motivo, "ja_enviado");
+  assert.strictEqual(enviados.length, 1);
+  global.fetch = orig;
+  srv.close();
+});

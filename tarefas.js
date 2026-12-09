@@ -105,6 +105,18 @@ function montarLembrete({ eq, t, membro, lem }) {
   return linhas.join("\n");
 }
 
+const TIPOS_ELOGIO = { joinha: "👍 um joinha", parabens: "👏 parabéns", top: "🌟 um \"mandou bem\"" };
+function montarElogio({ eq, t, membro, el }) {
+  const linhas = ["🎉 *Reconhecimento pela tarefa*", `Olá, ${membro.nome}!`, ""];
+  linhas.push(`${el.por || "Alguém da equipe"} mandou ${TIPOS_ELOGIO[el.tipo] || TIPOS_ELOGIO.parabens} pela tarefa:`);
+  linhas.push(`*${String(t.t).trim()}*`);
+  if (el.txt) linhas.push(`💬 "${String(el.txt).trim()}"`);
+  linhas.push(`👥 Equipe: ${eq.nome}`);
+  linhas.push("");
+  linhas.push(`Abrir o quadro: ${SITE}`);
+  return linhas.join("\n");
+}
+
 function dadosValidos(equipe, tarefa, token) {
   return /^[a-z0-9-]{3,60}$/.test(String(equipe || "")) &&
     /^[A-Za-z0-9]{6,40}$/.test(String(tarefa || "")) &&
@@ -250,6 +262,44 @@ function registrarTarefas(app, { enviar, paraJid, estaConectado, memoria }) {
     }
   }, 30000).unref?.();
 
+  // Elogio (joinha / parabéns) numa tarefa: avisa no WhatsApp quem fez a tarefa.
+  const elogiosEnviados = new Set();
+  app.post("/tarefas/elogio", async (req, res) => {
+    const { equipe, tarefa, elogio, token } = req.body || {};
+    if (!dadosValidos(equipe, tarefa, token) || !/^[A-Za-z0-9]{2,40}$/.test(String(elogio || ""))) {
+      return res.status(400).json({ erro: "Dados inválidos." });
+    }
+    try {
+      const t = await lerComLogin(`os_oficinas/${equipe}/tarefas/${tarefa}`, token);
+      const el = t && (t.elog || []).find((x) => x && x.id === elogio);
+      if (!el) return res.json({ ok: true, enviado: false, motivo: "elogio_nao_encontrado" });
+      if (!t.resp) return res.json({ ok: true, enviado: false, motivo: "sem_responsavel" });
+      if (el.porUid && el.porUid === t.resp) return res.json({ ok: true, enviado: false, motivo: "proprio" });
+      const eq = await lerComLogin(`os_oficinas/${equipe}`, token);
+      if (!eq || eq.tipo !== "quadro") return res.json({ ok: true, enviado: false, motivo: "equipe_nao_encontrada" });
+      if (!liberada(eq)) return res.json({ ok: true, enviado: false, motivo: "equipe_bloqueada" });
+      const membro = await responsavel(eq, t, token);
+      if (!membro) return res.json({ ok: true, enviado: false, motivo: "responsavel_fora_da_equipe" });
+      if (membro.wa.length < 10) return res.json({ ok: true, enviado: false, motivo: "sem_whatsapp", nome: membro.nome });
+      const chave = `${equipe}|${tarefa}|${elogio}`;
+      if (elogiosEnviados.has(chave)) return res.json({ ok: true, enviado: true, motivo: "ja_enviado", nome: membro.nome });
+      elogiosEnviados.add(chave);
+      if (elogiosEnviados.size > 5000) elogiosEnviados.delete(elogiosEnviados.values().next().value);
+      try {
+        if (!(await esperarConexao(20000))) throw new Error("WhatsApp desconectado");
+        await enviar(paraJid(membro.wa), { text: montarElogio({ eq, t, membro, el }) });
+      } catch (e) {
+        elogiosEnviados.delete(chave);
+        return res.json({ ok: true, enviado: false, motivo: "whatsapp_desconectado", nome: membro.nome });
+      }
+      console.log(`🎉 Tarefas: elogio enviado para ${membro.nome} (${equipe}).`);
+      res.json({ ok: true, enviado: true, motivo: "enviado", nome: membro.nome });
+    } catch (e) {
+      console.error("Tarefas: erro no elogio:", e.message);
+      res.json({ ok: false, enviado: false, motivo: "erro" });
+    }
+  });
+
   app.post("/tarefas/sincronizar", (req, res) => {
     const { equipe, tarefa, token } = req.body || {};
     if (!dadosValidos(equipe, tarefa, token)) return res.status(400).json({ erro: "Dados inválidos." });
@@ -270,4 +320,4 @@ function registrarTarefas(app, { enviar, paraJid, estaConectado, memoria }) {
   });
 }
 
-module.exports = { registrarTarefas, _teste: { montarMensagem, montarLembrete, campos, quandoDe } };
+module.exports = { registrarTarefas, _teste: { montarMensagem, montarLembrete, montarElogio, campos, quandoDe } };
