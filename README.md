@@ -98,6 +98,7 @@ Atendente de IA no WhatsApp do Keller + envio automático pro Painel de Leads.
 - `cofre.js` — criptografia.
 - `firestore.js` — acesso ao banco.
 - `prospeccao.js` — mensagem padrão pros leads.
+- `contaExtra.js` — segundo WhatsApp só para prospecção de cliente (Duo Studio BK).
 - `prospeccaoEnvio.js` — envio automático de prospecção (leads quentes do app de Prospecção).
 - `tests/` — testes (`npm test`).
 
@@ -150,6 +151,16 @@ Atendente de IA no WhatsApp do Keller + envio automático pro Painel de Leads.
 - Resposta de lead: NÃO entra no atendente nem vira pedido do Mecânico. O motor junta as mensagens seguidas (20 s) e avisa o Keller: "📩 <empresa> respondeu a prospecção" com o texto, o telefone e o wa.me (e toca no celular se o #aviso estiver ligado). Avisa de novo no máximo 1 vez por hora, e não avisa mais enquanto o Keller estiver conversando com o lead (12 h desde a última fala dele). Recusa ("não", "parar", "sem interesse"…) = "🚫 <empresa> pediu para não receber mais mensagens" e status `recusou`.
 - Comandos: `#prospeccao` (hoje, fila, quem respondeu), `#prospeccao parar`, `#prospeccao ligar`.
 - Dados no caderno (campo `prospeccao`, criptografado).
+
+## Conta extra: WhatsApp da Duo Studio BK (desde 10/12/2026) — `contaExtra.js`
+
+- Segundo WhatsApp no mesmo motor, **só para a prospecção da Duo Studio BK** (cliente da Keller IA), número (14) 99659-6289. Sem atendente: só manda a fila e avisa quando um lead responde.
+- Conectar: a Duo abre `/contas/duo/conectar?t=<token>` (o token fica com o Keller; no código só o sha256), toca em "Gerar código" e digita no WhatsApp (Aparelhos conectados > Conectar com número de telefone). Também: `POST /contas/duo/parear` com `x-time-key`.
+- Situação: `GET /contas/duo/status` (x-time-key ou token).
+- Fila: as mesmas rotas da prospecção do Keller com o prefixo `/contas/duo/prospeccao` (`/enviar`, `/enviados` público, `/controle`, `/diagnostico`, `/testar`). Limite **30 por dia**, seg a sex 8h–18h; linha final "Se não fizer sentido para vocês, é só avisar que não mandamos mais."
+- Login salvo em `config/waSessao_duo0..7`; fila em `config/conta_duo` (criptografados). Só liga sozinho no início se já tiver login salvo.
+- Lead que responde: aviso na conversa da Duo com ela mesma ("Você"), com o nome da empresa e a mensagem inteira. Problemas (fila pausada, aparelho desconectado) vão também para o Keller.
+- App: https://kellercamilodeoliveira-del.github.io/apps/prospeccao-duostudio/ lê `/contas/duo/prospeccao/enviados`.
 
 ## Prospecção: quando o WhatsApp recusa envios (08/12/2026)
 

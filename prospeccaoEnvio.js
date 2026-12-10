@@ -12,7 +12,7 @@
  * Tudo fica no caderno do motor (campo "prospeccao", criptografado).
  */
 
-const LIMITE_DIA = 50; // pedido do Keller em 06/12/2026 (antes 20)
+const LIMITE_PADRAO = 50; // pedido do Keller em 06/12/2026 (antes 20)
 const INTERVALO_MIN_MS = 6 * 60 * 1000; // 50 por dia cabem entre 8h e 18h com 6 a 14 min entre envios
 const INTERVALO_MAX_MS = 14 * 60 * 1000;
 const HORA_INICIO = 8;
@@ -78,15 +78,20 @@ function eRecusa(texto) {
   return false;
 }
 
-function montarTexto(texto) {
+function montarTexto(texto, linhaSaida = LINHA_SAIDA) {
   let t = String(texto || "").trim();
-  if (!semAcento(t).includes("nao mando mais")) t += `\n\n${LINHA_SAIDA}`;
+  const n = semAcento(t);
+  if (!n.includes("nao mando mais") && !n.includes("nao mandamos mais")) t += `\n\n${linhaSaida}`;
   return t;
 }
 
 function criarEnvioProspeccao(o) {
   // o: { memoria(), enviar(jid, conteudo), sock(), estaConectado(), avisarKeller(t), notificarCelular(titulo, t),
-  //      paraJid(n), proibido(numero) -> motivo|null, telefoneBonito(d) }
+  //      paraJid(n), proibido(numero) -> motivo|null, telefoneBonito(d),
+  //      limite (opcional, padrão LIMITE_DIA), linhaSaida (opcional), rodapeResposta (opcional) }
+  // Também serve para outra conta de WhatsApp (ex.: Duo Studio BK, contaExtra.js), com memória e limite próprios.
+  const LIMITE_DIA = o.limite || LIMITE_PADRAO;
+  const RODAPE_RESPOSTA = o.rodapeResposta ?? "Responda direto na conversa dele. O atendente automático não responde esse número.";
   let enviando = false;
   const buffers = new Map(); // chave -> { partes, timer }
 
@@ -132,7 +137,7 @@ function criarEnvioProspeccao(o) {
       const proibido = o.proibido ? o.proibido(numero) : null;
       if (proibido) { recusa(proibido); continue; }
       if (p.fila.length + enviadosNoDia(p) >= LIMITE_DIA) { recusa(`limite de ${LIMITE_DIA} por dia (fila cheia)`); continue; }
-      p.fila.push({ id, empresa, numero, chave, texto: montarTexto(texto), criadoEm: Date.now() });
+      p.fila.push({ id, empresa, numero, chave, texto: montarTexto(texto, o.linhaSaida), criadoEm: Date.now() });
       aceitos.push(id);
     }
     if (aceitos.length) salvar();
@@ -321,7 +326,7 @@ function criarEnvioProspeccao(o) {
     salvar();
     const quem = nome && semAcento(nome) !== semAcento(e.empresa) ? `${e.empresa} (${nome})` : e.empresa;
     await o.avisarKeller(
-      `📩 ${quem} respondeu a prospecção${primeira ? "" : " de novo"}:\n\n"${texto || "(mandou um arquivo/áudio)"}"\n\n📞 ${contato}\nResponda direto na conversa dele. O atendente automático não responde esse número.`
+      `📩 ${quem} respondeu a prospecção${primeira ? "" : " de novo"}:\n\n"${texto || "(mandou um arquivo/áudio)"}"\n\n📞 ${contato}\n${RODAPE_RESPOSTA}`
     );
     if (o.notificarCelular) await o.notificarCelular(`${e.empresa} respondeu`, texto || "(arquivo/áudio)");
   }
@@ -499,8 +504,8 @@ function criarEnvioProspeccao(o) {
   return { colocarNaFila, listaPublica, resumo, passo, tratarResposta, kellerFalou, comando, leadDe, repetirErros, ligar, diagnostico, testarNumero, removerDaFila };
 }
 
-function registrarProspeccao(app, envio, chaveDoTimeOk) {
-  app.post("/prospeccao/enviar", (req, res) => {
+function registrarProspeccao(app, envio, chaveDoTimeOk, base = "/prospeccao") {
+  app.post(base + "/enviar", (req, res) => {
     if (!chaveDoTimeOk(req)) return res.status(401).json({ erro: "Chave do time inválida." });
     const b = req.body || {};
     const itens = Array.isArray(b.itens) ? b.itens : Array.isArray(b) ? b : [b];
@@ -511,24 +516,24 @@ function registrarProspeccao(app, envio, chaveDoTimeOk) {
   });
 
   // Público (o app lê do navegador): só id, empresa, data e situação. Sem telefone nem texto.
-  app.options("/prospeccao/enviados", (req, res) => {
+  app.options(base + "/enviados", (req, res) => {
     res.set({ "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, OPTIONS" });
     res.sendStatus(204);
   });
   // Diagnóstico e controle (com a chave do time).
-  app.get("/prospeccao/diagnostico", (req, res) => {
+  app.get(base + "/diagnostico", (req, res) => {
     if (!chaveDoTimeOk(req)) return res.status(401).json({ erro: "Chave do time inválida." });
     const d = envio.diagnostico();
     if (!d) return res.status(503).json({ erro: "Motor ainda iniciando." });
     res.json(d);
   });
   // Testa um número passo a passo SEM mandar mensagem (onWhatsApp, aparelhos, chaves de criptografia).
-  app.post("/prospeccao/testar", async (req, res) => {
+  app.post(base + "/testar", async (req, res) => {
     if (!chaveDoTimeOk(req)) return res.status(401).json({ erro: "Chave do time inválida." });
     res.json(await envio.testarNumero(req.body?.numero, { usarLid: !!req.body?.usarLid }));
   });
 
-  app.post("/prospeccao/controle", (req, res) => {
+  app.post(base + "/controle", (req, res) => {
     if (!chaveDoTimeOk(req)) return res.status(401).json({ erro: "Chave do time inválida." });
     const acao = String(req.body?.acao || "");
     let r;
@@ -541,7 +546,7 @@ function registrarProspeccao(app, envio, chaveDoTimeOk) {
     res.json({ ok: true, ...r });
   });
 
-  app.get("/prospeccao/enviados", (req, res) => {
+  app.get(base + "/enviados", (req, res) => {
     res.set("Access-Control-Allow-Origin", "*");
     res.set("Cache-Control", "no-store");
     const l = envio.listaPublica();
@@ -550,4 +555,4 @@ function registrarProspeccao(app, envio, chaveDoTimeOk) {
   });
 }
 
-module.exports = { criarEnvioProspeccao, registrarProspeccao, _teste: { normalizarCelular, chaveNumero, eRecusa, montarTexto, dentroDoHorario, horaSP, LIMITE_DIA } };
+module.exports = { criarEnvioProspeccao, registrarProspeccao, _teste: { normalizarCelular, chaveNumero, eRecusa, montarTexto, dentroDoHorario, horaSP, LIMITE_DIA: LIMITE_PADRAO } };

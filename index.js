@@ -54,6 +54,7 @@ const { iniciarVigia, registrarVigia } = require("./vigia");
 const { registrarNfe } = require("./nfe");
 const { registrarTarefas } = require("./tarefas");
 const { criarEnvioProspeccao, registrarProspeccao } = require("./prospeccaoEnvio");
+const { criarContaExtra } = require("./contaExtra");
 
 const EMPRESAS_DIR = path.join(__dirname, "empresas");
 const EMPRESA_ARQUIVO = process.env.EMPRESA_ARQUIVO || "keller-ia.json";
@@ -1444,6 +1445,21 @@ const envioProspeccao = criarEnvioProspeccao({
 });
 registrarProspeccao(app, envioProspeccao, chaveDoTimeOk);
 
+// Segundo WhatsApp, só para a prospecção da Duo Studio BK (cliente da Keller IA), no número dela.
+// Conectar: /contas/duo/conectar?t=<token> (o token fica com o Keller; aqui só o sha256).
+const contaDuo = criarContaExtra({
+  nome: "duo",
+  rotulo: "Duo Studio BK",
+  numero: "5514996596289",
+  tokenHash: "e5b9d520b0b534dbaee36bca327b30b67490c940ce14b55121467b1198676aa2",
+  cofre,
+  avisarKeller: (t) => avisarKeller(t),
+  numeroKeller: NUMERO_PAREAR,
+  limite: 30,
+  linhaSaida: "Se não fizer sentido para vocês, é só avisar que não mandamos mais.",
+});
+contaDuo.registrar(app, chaveDoTimeOk);
+
 // O Painel de Leads chama este endpoint pra mandar mensagem automaticamente.
 app.post("/enviar", async (req, res) => {
   if (API_KEY && req.headers["x-api-key"] !== API_KEY) return res.status(401).json({ erro: "Chave de API inválida." });
@@ -1504,6 +1520,8 @@ async function principal() {
   await iniciar();
   retomarConversasSilenciosas(); // mensagens de cliente que chegaram antes de um reinício e não foram analisadas
   setInterval(() => envioProspeccao.passo().catch((e) => console.error("Erro no envio de prospecção:", e)), 30 * 1000);
+  contaDuo.iniciarSeTiverLogin().catch((e) => console.error("Erro ao ligar a conta da Duo:", e));
+  setInterval(() => contaDuo.passo().catch((e) => console.error("Erro no envio de prospecção da Duo:", e)), 30 * 1000);
 
   // Mantém o serviço acordado no plano grátis do Render.
   const urlPublica = process.env.RENDER_EXTERNAL_URL;
@@ -1537,6 +1555,7 @@ module.exports = {
     tratarMensagem,
     filaCliente,
     envioProspeccao,
+    contaDuo,
     app,
   },
 };

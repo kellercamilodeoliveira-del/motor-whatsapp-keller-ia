@@ -13,11 +13,11 @@ const { initAuthCreds, proto } = require("@whiskeysockets/baileys");
 const fsdb = require("./firestore");
 
 const SHARDS = 8;
-const PREFIXO_DOC = process.env.SESSAO_PREFIXO || "config/waSessao";
+const PREFIXO_PADRAO = process.env.SESSAO_PREFIXO || "config/waSessao";
 const TIPOS_SO_MEMORIA = new Set(["sender-key", "sender-key-memory"]);
 const INTERVALO_GRAVACAO_MS = 10 * 1000;
 
-async function usarSessaoFirestore(cofre) {
+async function usarSessaoFirestore(cofre, PREFIXO_DOC = PREFIXO_PADRAO) {
   const cache = new Map(); // nome -> valor
   const sujos = new Map(); // nome -> valor (null = apagar)
   const campoDe = (nome) => "h" + cofre.hash(nome);
