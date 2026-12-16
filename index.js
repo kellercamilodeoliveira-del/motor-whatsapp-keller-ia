@@ -1236,6 +1236,18 @@ app.get("/time/clientes", (req, res) => {
   if (!memoria) return res.status(503).json({ erro: "Motor ainda iniciando." });
   res.json({ clientes: memoria.dados.sistemas });
 });
+// Transcreve um áudio (ogg/opus) mandado pelo time — para entender áudios que o Keller encaminha.
+app.post("/time/transcrever", express.raw({ type: "*/*", limit: "15mb" }), async (req, res) => {
+  if (!chaveDoTimeOk(req)) return res.status(401).json({ erro: "Chave do time inválida." });
+  if (!atendente) return res.status(503).json({ erro: "IA desligada (falta GROQ_API_KEY)." });
+  if (!req.body || !req.body.length) return res.status(400).json({ erro: "Mande o áudio no corpo." });
+  try {
+    res.json({ texto: await atendente.transcrever(req.body) });
+  } catch (erro) {
+    res.status(500).json({ erro: String(erro.message || erro).slice(0, 300) });
+  }
+});
+
 app.post("/time/clientes", (req, res) => {
   if (!chaveDoTimeOk(req)) return res.status(401).json({ erro: "Chave do time inválida." });
   if (!memoria) return res.status(503).json({ erro: "Motor ainda iniciando." });
