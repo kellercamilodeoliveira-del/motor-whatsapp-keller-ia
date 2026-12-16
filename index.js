@@ -1440,7 +1440,21 @@ if (vigia) registrarVigia(app, vigia);
 const nfe = registrarNfe(app, { cofre: () => cofre, enviar, paraJid, estaConectado: () => statusConexao === "conectado" && !!sock, avisarKeller });
 
 // Caixa Livre: Pix automático pelo Mercado Pago do mercado (app em apps/caixa-livre do site).
-registrarCaixa(app, { cofre: () => cofre });
+registrarCaixa(app, {
+  cofre: () => cofre,
+  whatsapp: {
+    conectado: () => statusConexao === "conectado" && !!sock,
+    // Acha o número certo no WhatsApp (resolve o 9º dígito de celulares antigos)
+    resolver: async (numero) => {
+      const r = await sock.onWhatsApp(numero + "@s.whatsapp.net").catch(() => null);
+      return r?.[0]?.exists ? r[0].jid : null;
+    },
+    enviar: async (jid, conteudo) => {
+      await enviar(jid, conteudo);
+      try { pausar(jid, 24 * 60 * 60 * 1000); } catch (_) {} // cliente do mercado: o atendente da Keller IA não responde essa conversa
+    },
+  },
+});
 
 // Prospecção automática: a busca diária manda os leads quentes; o motor manda no WhatsApp com fila e limite.
 const envioProspeccao = criarEnvioProspeccao({

@@ -9,6 +9,11 @@
  *   (QR dinâmico, vence em 30 min) e o totem consulta o status a cada poucos segundos.
  *   Quando o Mercado Pago responde "approved", a compra fecha sozinha.
  * - O dinheiro cai direto na conta Mercado Pago do mercado. O motor só repassa os pedidos.
+ *
+ * Comprovante no WhatsApp: o totem se registra (/caixa/registrar, sem Mercado Pago) e, no fim
+ * da compra, o cliente digita o número dele. O motor monta o texto do comprovante (modelo fixo,
+ * nada de texto livre) e manda pelo WhatsApp conectado no motor. Tem limite por loja, por número
+ * e no total do dia, pra ninguém usar a rota pra mandar mensagem em massa.
  */
 const crypto = require("crypto");
 const fsdbPadrao = require("./firestore");
@@ -41,7 +46,47 @@ function erroMP(status, corpo) {
   return "Mercado Pago: " + (corpo?.message || "erro " + status);
 }
 
-function registrarCaixa(app, { cofre, db = fsdbPadrao, fetchMP = (...a) => fetch(...a) }) {
+const reais = (c) => "R$ " + (Math.round(c) / 100).toFixed(2).replace(".", ",").replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+function dataHoraBR(ms) {
+  return new Date(ms).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+// Celular brasileiro com DDD (10 ou 11 dígitos, com ou sem 55 na frente)
+function celularBR(v) {
+  let d = so(v);
+  if ((d.length === 12 || d.length === 13) && d.startsWith("55")) d = d.slice(2);
+  if (!/^[1-9]{2}9?\d{8}$/.test(d)) return null;
+  return "55" + d;
+}
+// Texto do comprovante, sempre no mesmo modelo
+function textoComprovante(nomeLoja, v) {
+  const itens = (Array.isArray(v?.itens) ? v.itens : []).slice(0, 80);
+  if (!itens.length) throw new Error("Comprovante sem produtos.");
+  const linhas = itens.map((i) => {
+    const total = parseInt(i?.t, 10);
+    if (!(total >= 0 && total <= VALOR_MAX)) throw new Error("Valor de produto inválido.");
+    const peso = Number(i?.p) > 0 ? Number(i.p).toFixed(3).replace(".", ",") + " kg " : (Math.max(1, Math.min(999, parseInt(i?.q, 10) || 1))) + "x ";
+    return `${peso}${txt(i?.n, 40) || "Produto"} — ${reais(total)}`;
+  });
+  const total = parseInt(v?.total, 10);
+  if (!(total >= 1 && total <= VALOR_MAX)) throw new Error("Total da compra inválido.");
+  const quando = Number(v?.ts) > 0 && Math.abs(Date.now() - Number(v.ts)) < 3 * 86400000 ? Number(v.ts) : Date.now();
+  const forma = v?.forma === "cartao" ? "Cartão" : "Pix";
+  return [
+    `🧾 *Comprovante de compra*`,
+    `*${txt(nomeLoja, 60) || "Mercado"}* · Autoatendimento`,
+    `Compra nº ${parseInt(v?.id, 10) || 0} · ${dataHoraBR(quando)}`,
+    ``,
+    ...linhas,
+    ``,
+    `*Total: ${reais(total)}*`,
+    `Pagamento: ${forma}`,
+    ``,
+    `_Comprovante de compra, não é documento fiscal._`,
+    `Obrigado e volte sempre! (mensagem automática, não precisa responder)`,
+  ].join("\n");
+}
+
+function registrarCaixa(app, { cofre, db = fsdbPadrao, fetchMP = (...a) => fetch(...a), whatsapp = null }) {
   const cache = new Map(); // loja -> { l, t }
   const limites = new Map(); // chave -> { n, desde }
 
@@ -143,15 +188,61 @@ function registrarCaixa(app, { cofre, db = fsdbPadrao, fetchMP = (...a) => fetch
     res.json({ loja: l.id, chave: chaveNova, conta: l.conta, teste: l.teste });
   }));
 
+  // Registra o totem sem Mercado Pago (usado pelo comprovante no WhatsApp).
+  // Se já tem loja e chave válidas, só atualiza o nome e devolve as mesmas.
+  app.post("/caixa/registrar", rota(async (req, res) => {
+    const { loja, chave } = req.body || {};
+    const nome = txt(req.body?.nome, 60) || "Mercado";
+    if (loja && chave) {
+      const atual = await lerLoja(String(loja));
+      if (atual && mesmaChave(String(chave), atual.chaveHash)) {
+        if (atual.nome !== nome) { atual.nome = nome; atual.atualizado = Date.now(); await salvarLoja(atual); }
+        return res.json({ loja: atual.id, chave: String(chave), mp: !!atual.token });
+      }
+    }
+    if (!dentroDoLimite("registrar:" + ipDe(req), 5, 24 * 60 * 60 * 1000)) return res.status(429).json({ erro: "Muitos caixas registrados deste lugar hoje. Tente amanhã." });
+    const chaveNova = crypto.randomBytes(24).toString("base64url");
+    const l = { id: crypto.randomBytes(8).toString("hex"), criado: Date.now(), atualizado: Date.now(), nome, chaveHash: sha(chaveNova) };
+    await salvarLoja(l);
+    res.json({ loja: l.id, chave: chaveNova, mp: false });
+  }));
+
+  // Desconecta só o Mercado Pago (o registro do caixa continua, pro comprovante no WhatsApp).
+  // Com { tudo: true } apaga o registro inteiro.
   app.post("/caixa/desconectar", autenticar, rota(async (req, res) => {
-    await db.apagarDoc(caminhoLoja(req.loja.id));
-    cache.delete(req.loja.id);
+    if (req.body?.tudo) {
+      await db.apagarDoc(caminhoLoja(req.loja.id));
+      cache.delete(req.loja.id);
+    } else {
+      const l = req.loja;
+      delete l.token; delete l.conta; delete l.contaId; delete l.teste;
+      l.atualizado = Date.now();
+      await salvarLoja(l);
+    }
+    res.json({ ok: true });
+  }));
+
+  // Manda o comprovante da compra no WhatsApp do cliente
+  app.get("/caixa/whatsapp", (req, res) => res.json({ ligado: !!whatsapp && whatsapp.conectado() }));
+  app.post("/caixa/comprovante", autenticar, rota(async (req, res) => {
+    const l = req.loja;
+    if (!whatsapp || !whatsapp.conectado()) return res.status(503).json({ erro: "O envio pelo WhatsApp está desligado agora. Imprima ou leia o QR Code do comprovante." });
+    const numero = celularBR(req.body?.telefone);
+    if (!numero) throw new Error("Número inválido. Digite o DDD e o número do celular.");
+    const texto = textoComprovante(l.nome, req.body?.venda);
+    if (!dentroDoLimite("compr-num:" + numero, 3, 30 * 60 * 1000)) return res.status(429).json({ erro: "Já mandamos comprovantes para esse número agora há pouco. Tente de novo mais tarde." });
+    if (!dentroDoLimite("compr-loja-h:" + l.id, 60, 60 * 60 * 1000) || !dentroDoLimite("compr-loja-d:" + l.id, 400, 24 * 60 * 60 * 1000)) return res.status(429).json({ erro: "Limite de comprovantes no WhatsApp atingido. Imprima o comprovante." });
+    if (!dentroDoLimite("compr-total", 1500, 24 * 60 * 60 * 1000)) return res.status(429).json({ erro: "Limite de comprovantes no WhatsApp atingido hoje. Imprima o comprovante." });
+    const jid = await whatsapp.resolver(numero);
+    if (!jid) throw new Error("Esse número não tem WhatsApp. Confira o DDD e o número.");
+    await whatsapp.enviar(jid, { text: texto });
     res.json({ ok: true });
   }));
 
   // Cria a cobrança Pix (QR dinâmico) no valor da compra
   app.post("/caixa/pix", autenticar, rota(async (req, res) => {
     const l = req.loja;
+    if (!l.token) return res.status(409).json({ erro: "O Pix automático não está conectado neste caixa. Conecte em Configurações." });
     if (!dentroDoLimite("pix:" + l.id, 40, 60 * 1000)) return res.status(429).json({ erro: "Muitas cobranças seguidas. Espere um minuto." });
     const valor = parseInt(req.body?.valor, 10);
     if (!(valor >= 1 && valor <= VALOR_MAX)) throw new Error("Valor da compra inválido.");
@@ -173,6 +264,7 @@ function registrarCaixa(app, { cofre, db = fsdbPadrao, fetchMP = (...a) => fetch
   app.post("/caixa/pix/status", autenticar, rota(async (req, res) => {
     const id = so(req.body?.id);
     if (!id) throw new Error("Pagamento sem número.");
+    if (!req.loja.token) return res.status(409).json({ erro: "O Pix automático não está conectado neste caixa." });
     if (!dentroDoLimite("status:" + req.loja.id, 400, 60 * 1000)) return res.status(429).json({ erro: "Muitas consultas. Espere um instante." });
     const p = await mp(req.loja.token, "GET", "/v1/payments/" + id);
     if (!String(p.external_reference || "").startsWith(`caixalivre_${req.loja.id}_`)) throw new Error("Este pagamento não é deste caixa.");
@@ -183,6 +275,7 @@ function registrarCaixa(app, { cofre, db = fsdbPadrao, fetchMP = (...a) => fetch
   app.post("/caixa/pix/cancelar", autenticar, rota(async (req, res) => {
     const id = so(req.body?.id);
     if (!id) throw new Error("Pagamento sem número.");
+    if (!req.loja.token) return res.status(409).json({ erro: "O Pix automático não está conectado neste caixa." });
     const p = await mp(req.loja.token, "GET", "/v1/payments/" + id);
     if (!String(p.external_reference || "").startsWith(`caixalivre_${req.loja.id}_`)) throw new Error("Este pagamento não é deste caixa.");
     if (p.status === "approved") return res.json({ id, status: "approved", aprovado: true });
@@ -191,4 +284,4 @@ function registrarCaixa(app, { cofre, db = fsdbPadrao, fetchMP = (...a) => fetch
   }));
 }
 
-module.exports = { registrarCaixa, _teste: { dataMP, erroMP } };
+module.exports = { registrarCaixa, _teste: { dataMP, erroMP, celularBR, textoComprovante } };

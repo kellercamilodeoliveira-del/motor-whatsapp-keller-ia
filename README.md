@@ -81,7 +81,12 @@ Atendente de IA no WhatsApp do Keller + envio automático pro Painel de Leads.
   a chave só fica guardada como hash. Reenviar com `loja`+`chave` troca o token e gera chave nova.
 - `POST /caixa/pix` `{ loja, chave, valor (centavos), ref, descricao }`: cria o Pix no Mercado Pago (vence em 30 min) e devolve o copia e cola.
 - `POST /caixa/pix/status` e `POST /caixa/pix/cancelar` `{ loja, chave, id }`: só para pagamentos com `external_reference` `caixalivre_<loja>_...`.
-- `POST /caixa/desconectar`. CORS só para o site do Keller (e localhost:8765). Testes: `tests/caixa.test.js` (Mercado Pago simulado).
+- `POST /caixa/desconectar` `{ loja, chave }`: tira só o Mercado Pago (o registro continua, pro comprovante); com `tudo: true` apaga o registro.
+- `POST /caixa/registrar` `{ nome[, loja, chave] }`: registra o totem sem Mercado Pago (limite de 5 por IP por dia); com loja+chave válidas só atualiza o nome.
+- `POST /caixa/comprovante` `{ loja, chave, telefone, venda }`: manda o comprovante pelo WhatsApp conectado no motor. O texto é montado aqui num modelo fixo
+  (sem texto livre). Limites: 3 por número a cada 30 min, 60/hora e 400/dia por loja, 1500/dia no total. Depois do envio o atendente da Keller IA
+  fica 24 h sem responder aquela conversa (é cliente do mercado). `GET /caixa/whatsapp` diz se o WhatsApp está ligado.
+- CORS só para o site do Keller (e localhost:8765). Testes: `tests/caixa.test.js` (Mercado Pago e WhatsApp simulados).
 
 ## Plano grátis do Render
 

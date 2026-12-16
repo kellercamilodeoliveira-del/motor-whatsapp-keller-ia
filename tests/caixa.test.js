@@ -41,11 +41,20 @@ async function fetchMP(url, op) {
   return resp(404, {});
 }
 
+// WhatsApp de mentira
+const enviados = [];
+let zapLigado = true;
+const whatsapp = {
+  conectado: () => zapLigado,
+  resolver: async (n) => (n.endsWith("00000000") ? null : n + "@s.whatsapp.net"),
+  enviar: async (jid, c) => { enviados.push({ jid, c }); },
+};
+
 let base, servidor;
 test.before(async () => {
   const app = express();
   app.use(express.json());
-  registrarCaixa(app, { cofre: () => cofre, db, fetchMP });
+  registrarCaixa(app, { cofre: () => cofre, db, fetchMP, whatsapp });
   await new Promise((ok) => { servidor = app.listen(0, ok); });
   base = "http://127.0.0.1:" + servidor.address().port;
 });
@@ -133,10 +142,58 @@ test("reconectar com a chave atual troca a chave e mantém a loja", async () => 
   chave = r.j.chave;
 });
 
-test("desconectar apaga a conta guardada", async () => {
+const venda = { id: 7, ts: Date.now(), total: 1550, forma: "pix", itens: [{ n: "Arroz 5kg", q: 1, t: 1250 }, { n: "Banana <b>", p: 0.5, t: 300 }] };
+test("comprovante no WhatsApp: manda no modelo fixo e confere número", async () => {
+  let r = await post("/caixa/comprovante", { loja, chave, telefone: "(14) 98832-4456", venda });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.j));
+  const e = enviados.pop();
+  assert.strictEqual(e.jid, "5514988324456@s.whatsapp.net");
+  assert.match(e.c.text, /Comprovante de compra/);
+  assert.match(e.c.text, /1x Arroz 5kg — R\$ 12,50/);
+  assert.match(e.c.text, /0,500 kg Banana/);
+  assert.ok(!e.c.text.includes("<b>"));
+  assert.match(e.c.text, /Total: R\$ 15,50/);
+  assert.match(e.c.text, /não é documento fiscal/);
+  assert.strictEqual((await post("/caixa/comprovante", { loja, chave, telefone: "123", venda })).status, 400);
+  assert.strictEqual((await post("/caixa/comprovante", { loja, chave, telefone: "14900000000", venda })).status, 400, "número sem WhatsApp");
+  assert.strictEqual((await post("/caixa/comprovante", { loja, chave: "errada", telefone: "14988324456", venda })).status, 401);
+  assert.strictEqual((await post("/caixa/comprovante", { loja, chave, telefone: "14988324456", venda: { ...venda, total: 0 } })).status, 400);
+});
+test("comprovante: limite por número e WhatsApp desligado", async () => {
+  for (let i = 0; i < 2; i++) assert.strictEqual((await post("/caixa/comprovante", { loja, chave, telefone: "14988324456", venda })).status, 200);
+  assert.strictEqual((await post("/caixa/comprovante", { loja, chave, telefone: "14988324456", venda })).status, 429, "4º seguido pro mesmo número");
+  zapLigado = false;
+  assert.strictEqual((await post("/caixa/comprovante", { loja, chave, telefone: "11988887777", venda })).status, 503);
+  zapLigado = true;
+});
+
+test("desconectar tira só o Mercado Pago; o caixa continua registrado", async () => {
   const r = await post("/caixa/desconectar", { loja, chave });
   assert.strictEqual(r.status, 200);
+  assert.ok(banco.has("config/caixa_" + loja));
+  assert.strictEqual((await post("/caixa/pix", { loja, chave, valor: 100 })).status, 409);
+  assert.strictEqual((await post("/caixa/comprovante", { loja, chave, telefone: "11977776666", venda })).status, 200);
+  assert.strictEqual((await post("/caixa/desconectar", { loja, chave, tudo: true })).status, 200);
   assert.ok(!banco.has("config/caixa_" + loja));
+});
+
+test("registrar sem Mercado Pago e depois conectar mantém a loja", async () => {
+  const r = await post("/caixa/registrar", { nome: "Mercado Zé" });
+  assert.strictEqual(r.status, 200);
+  assert.ok(r.j.loja && r.j.chave && r.j.mp === false);
+  const r2 = await post("/caixa/registrar", { nome: "Mercado do Zé", loja: r.j.loja, chave: r.j.chave });
+  assert.strictEqual(r2.j.loja, r.j.loja);
+  assert.strictEqual(r2.j.chave, r.j.chave);
+  const c = await post("/caixa/conectar", { token: TOKEN, loja: r.j.loja, chave: r.j.chave, nome: "Mercado do Zé" });
+  assert.strictEqual(c.j.loja, r.j.loja);
+  assert.strictEqual((await post("/caixa/pix", { loja: c.j.loja, chave: c.j.chave, valor: 100 })).status, 200);
+});
+
+test("celular brasileiro", () => {
+  assert.strictEqual(C.celularBR("14 98832-4456"), "5514988324456");
+  assert.strictEqual(C.celularBR("+55 (14) 3262-1234"), "551432621234");
+  assert.strictEqual(C.celularBR("988324456"), null);
+  assert.strictEqual(C.celularBR("01988324456"), null);
 });
 
 test("data no formato do Mercado Pago", () => {
