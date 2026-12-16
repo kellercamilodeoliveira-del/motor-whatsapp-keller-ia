@@ -1,0 +1,194 @@
+/**
+ * Caixa Livre — Pix automático pelo Mercado Pago (app em apps/caixa-livre do site).
+ *
+ * - O gerente do mercado cola o Access Token da conta Mercado Pago DO MERCADO no app
+ *   (Configurações › Pix automático). O motor confere o token no Mercado Pago, guarda
+ *   CRIPTOGRAFADO (cofre) em config/caixa_<loja> e devolve ao totem só o código da loja
+ *   e uma chave. O token nunca volta para o aparelho.
+ * - Na compra, o totem pede um Pix com o valor: o motor cria a cobrança no Mercado Pago
+ *   (QR dinâmico, vence em 30 min) e o totem consulta o status a cada poucos segundos.
+ *   Quando o Mercado Pago responde "approved", a compra fecha sozinha.
+ * - O dinheiro cai direto na conta Mercado Pago do mercado. O motor só repassa os pedidos.
+ */
+const crypto = require("crypto");
+const fsdbPadrao = require("./firestore");
+
+const ORIGENS = ["https://kellercamilodeoliveira-del.github.io", "http://localhost:8765"];
+const MP_BASE = "https://api.mercadopago.com";
+const VALOR_MAX = 1000000; // R$ 10.000,00 em centavos
+const CACHE_MS = 5 * 60 * 1000;
+
+const so = (v) => String(v ?? "").replace(/\D/g, "");
+const txt = (v, max = 60) => String(v ?? "").replace(/[<>]/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
+const idOk = (v) => /^[a-z0-9]{8,24}$/.test(String(v || ""));
+const sha = (t) => crypto.createHash("sha256").update(String(t)).digest("hex");
+const mesmaChave = (a, b) => { const x = Buffer.from(sha(a)), y = Buffer.from(String(b || "")); return x.length === y.length && crypto.timingSafeEqual(x, y); };
+
+// Data no formato que o Mercado Pago pede (horário de Brasília)
+function dataMP(d) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).formatToParts(d).map((x) => [x.type, x.value]));
+  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:${p.second}.000-03:00`;
+}
+
+// Mensagens do Mercado Pago em português simples
+function erroMP(status, corpo) {
+  const msg = String(corpo?.message || corpo?.error || "").toLowerCase();
+  if (status === 401 || msg.includes("invalid access token") || msg.includes("unauthorized")) return "O Mercado Pago recusou o Access Token. Confira se copiou o token de PRODUÇÃO inteiro.";
+  if (status === 403) return "A conta Mercado Pago não tem permissão para cobrar por Pix. Confira se a conta tem uma chave Pix cadastrada.";
+  if (msg.includes("key") && msg.includes("pix")) return "A conta Mercado Pago precisa ter uma chave Pix cadastrada.";
+  if (status === 404) return "Pagamento não encontrado no Mercado Pago.";
+  if (status === 429) return "Muitas consultas seguidas no Mercado Pago. Tente de novo em instantes.";
+  return "Mercado Pago: " + (corpo?.message || "erro " + status);
+}
+
+function registrarCaixa(app, { cofre, db = fsdbPadrao, fetchMP = (...a) => fetch(...a) }) {
+  const cache = new Map(); // loja -> { l, t }
+  const limites = new Map(); // chave -> { n, desde }
+
+  function dentroDoLimite(chave, max, janelaMs) {
+    const agora = Date.now();
+    const t = limites.get(chave) || { n: 0, desde: agora };
+    if (agora - t.desde > janelaMs) { t.n = 0; t.desde = agora; }
+    t.n++;
+    limites.set(chave, t);
+    if (limites.size > 5000) limites.clear();
+    return t.n <= max;
+  }
+
+  async function mp(token, metodo, caminho, corpo) {
+    const headers = { Authorization: "Bearer " + token, "Content-Type": "application/json" };
+    if (metodo === "POST") headers["X-Idempotency-Key"] = crypto.randomUUID();
+    let resp;
+    try {
+      resp = await fetchMP(MP_BASE + caminho, { method: metodo, headers, body: corpo ? JSON.stringify(corpo) : undefined, signal: AbortSignal.timeout(20000) });
+    } catch (e) {
+      throw new Error("Não foi possível falar com o Mercado Pago agora. Tente de novo.");
+    }
+    let dados = null;
+    try { dados = await resp.json(); } catch (_) { dados = null; }
+    if (!resp.ok) throw new Error(erroMP(resp.status, dados));
+    return dados || {};
+  }
+
+  const caminhoLoja = (id) => "config/caixa_" + id;
+  async function lerLoja(id) {
+    if (!idOk(id)) return null;
+    const c = cache.get(id);
+    if (c && Date.now() - c.t < CACHE_MS) return c.l;
+    const doc = await db.getDoc(caminhoLoja(id));
+    const l = doc?.d ? cofre().decifrar(doc.d) : null;
+    if (l) cache.set(id, { l, t: Date.now() });
+    return l;
+  }
+  async function salvarLoja(l) {
+    await db.setCampos(caminhoLoja(l.id), { d: cofre().cifrar(l) });
+    cache.set(l.id, { l, t: Date.now() });
+  }
+
+  // ---------- CORS ----------
+  app.use("/caixa", (req, res, next) => {
+    const origem = req.headers.origin;
+    if (ORIGENS.includes(origem)) {
+      res.set("Access-Control-Allow-Origin", origem);
+      res.set("Vary", "Origin");
+      res.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+      res.set("Access-Control-Allow-Headers", "Content-Type");
+    }
+    if (req.method === "OPTIONS") return res.sendStatus(204);
+    if (!cofre()) return res.status(503).json({ erro: "Motor sem chave de segurança configurada." });
+    next();
+  });
+  const ipDe = (req) => String(req.headers["x-forwarded-for"] || req.ip || "").split(",")[0].trim();
+  const rota = (fn) => async (req, res) => {
+    try { await fn(req, res); } catch (e) {
+      const m = String(e?.message || e);
+      console.error("Caixa Livre:", m);
+      if (!res.headersSent) res.status(400).json({ erro: m.slice(0, 300) });
+    }
+  };
+  async function autenticar(req, res, next) {
+    try {
+      const { loja, chave } = req.body || {};
+      const l = await lerLoja(String(loja || ""));
+      if (!l || !mesmaChave(String(chave || ""), l.chaveHash)) return res.status(401).json({ erro: "Este caixa não está conectado ao Pix automático. Conecte de novo em Configurações.", desconectar: true });
+      req.loja = l;
+      next();
+    } catch (e) {
+      res.status(503).json({ erro: "Motor ocupado. Tente de novo." });
+    }
+  }
+
+  app.get("/caixa/saude", (req, res) => res.json({ ok: true }));
+
+  // Conecta (ou troca) a conta Mercado Pago do mercado
+  app.post("/caixa/conectar", rota(async (req, res) => {
+    if (!dentroDoLimite("conectar:" + ipDe(req), 10, 15 * 60 * 1000)) return res.status(429).json({ erro: "Muitas tentativas. Espere 15 minutos." });
+    const token = String(req.body?.token || "").trim();
+    if (!/^(APP_USR|TEST)-[A-Za-z0-9-]{20,}$/.test(token)) throw new Error("Esse não parece um Access Token do Mercado Pago (começa com APP_USR-).");
+    const eu = await mp(token, "GET", "/users/me");
+    let l = null;
+    const { loja, chave } = req.body || {};
+    if (loja && chave) { const atual = await lerLoja(String(loja)); if (atual && mesmaChave(String(chave), atual.chaveHash)) l = atual; }
+    const chaveNova = crypto.randomBytes(24).toString("base64url");
+    l = Object.assign(l || { id: crypto.randomBytes(8).toString("hex"), criado: Date.now() }, {
+      nome: txt(req.body?.nome, 60) || "Mercado",
+      token,
+      conta: txt(eu.nickname || eu.first_name || "", 60),
+      contaId: String(eu.id || ""),
+      teste: token.startsWith("TEST-") || !!eu.test_data?.test_user,
+      chaveHash: sha(chaveNova),
+      atualizado: Date.now(),
+    });
+    await salvarLoja(l);
+    res.json({ loja: l.id, chave: chaveNova, conta: l.conta, teste: l.teste });
+  }));
+
+  app.post("/caixa/desconectar", autenticar, rota(async (req, res) => {
+    await db.apagarDoc(caminhoLoja(req.loja.id));
+    cache.delete(req.loja.id);
+    res.json({ ok: true });
+  }));
+
+  // Cria a cobrança Pix (QR dinâmico) no valor da compra
+  app.post("/caixa/pix", autenticar, rota(async (req, res) => {
+    const l = req.loja;
+    if (!dentroDoLimite("pix:" + l.id, 40, 60 * 1000)) return res.status(429).json({ erro: "Muitas cobranças seguidas. Espere um minuto." });
+    const valor = parseInt(req.body?.valor, 10);
+    if (!(valor >= 1 && valor <= VALOR_MAX)) throw new Error("Valor da compra inválido.");
+    const ref = txt(req.body?.ref, 60).replace(/[^A-Za-z0-9_-]/g, "") || "caixa";
+    const p = await mp(l.token, "POST", "/v1/payments", {
+      transaction_amount: Math.round(valor) / 100,
+      description: txt(req.body?.descricao, 120) || `Compra no ${l.nome}`,
+      payment_method_id: "pix",
+      external_reference: `caixalivre_${l.id}_${ref}`,
+      date_of_expiration: dataMP(new Date(Date.now() + 30 * 60 * 1000)),
+      payer: { email: `totem.${l.id}@kellercamilodeoliveira-del.github.io` },
+    });
+    const td = p.point_of_interaction?.transaction_data || {};
+    if (!td.qr_code) throw new Error("O Mercado Pago não devolveu o QR Code do Pix. Confira se a conta tem chave Pix cadastrada.");
+    res.json({ id: String(p.id), status: p.status, qr: td.qr_code, expira: p.date_of_expiration || null });
+  }));
+
+  // Consulta se o Pix já foi pago
+  app.post("/caixa/pix/status", autenticar, rota(async (req, res) => {
+    const id = so(req.body?.id);
+    if (!id) throw new Error("Pagamento sem número.");
+    if (!dentroDoLimite("status:" + req.loja.id, 400, 60 * 1000)) return res.status(429).json({ erro: "Muitas consultas. Espere um instante." });
+    const p = await mp(req.loja.token, "GET", "/v1/payments/" + id);
+    if (!String(p.external_reference || "").startsWith(`caixalivre_${req.loja.id}_`)) throw new Error("Este pagamento não é deste caixa.");
+    res.json({ id, status: p.status, detalhe: p.status_detail || "", aprovado: p.status === "approved", valor: Math.round(Number(p.transaction_amount || 0) * 100) });
+  }));
+
+  // Cancela uma cobrança que o cliente desistiu de pagar
+  app.post("/caixa/pix/cancelar", autenticar, rota(async (req, res) => {
+    const id = so(req.body?.id);
+    if (!id) throw new Error("Pagamento sem número.");
+    const p = await mp(req.loja.token, "GET", "/v1/payments/" + id);
+    if (!String(p.external_reference || "").startsWith(`caixalivre_${req.loja.id}_`)) throw new Error("Este pagamento não é deste caixa.");
+    if (p.status === "approved") return res.json({ id, status: "approved", aprovado: true });
+    if (p.status === "pending") await mp(req.loja.token, "PUT", "/v1/payments/" + id, { status: "cancelled" }).catch(() => {});
+    res.json({ id, status: "cancelled", aprovado: false });
+  }));
+}
+
+module.exports = { registrarCaixa, _teste: { dataMP, erroMP } };

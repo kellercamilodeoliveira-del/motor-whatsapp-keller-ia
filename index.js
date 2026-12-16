@@ -52,6 +52,7 @@ const { mensagemPadrao, hojeData } = require("./prospeccao");
 const { registrarPonto } = require("./ponto");
 const { iniciarVigia, registrarVigia } = require("./vigia");
 const { registrarNfe } = require("./nfe");
+const { registrarCaixa } = require("./caixa");
 const { registrarTarefas } = require("./tarefas");
 const { criarEnvioProspeccao, registrarProspeccao } = require("./prospeccaoEnvio");
 const { criarContaExtra } = require("./contaExtra");
@@ -1437,6 +1438,9 @@ if (vigia) registrarVigia(app, vigia);
 
 // DuaPi.NFe: emissão de nota fiscal direto na Sefaz (app em apps/nfe do site).
 const nfe = registrarNfe(app, { cofre: () => cofre, enviar, paraJid, estaConectado: () => statusConexao === "conectado" && !!sock, avisarKeller });
+
+// Caixa Livre: Pix automático pelo Mercado Pago do mercado (app em apps/caixa-livre do site).
+registrarCaixa(app, { cofre: () => cofre });
 
 // Prospecção automática: a busca diária manda os leads quentes; o motor manda no WhatsApp com fila e limite.
 const envioProspeccao = criarEnvioProspeccao({

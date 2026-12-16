@@ -73,6 +73,16 @@ Atendente de IA no WhatsApp do Keller + envio automático pro Painel de Leads.
   ele preenche, deixa rascunho no Gmail, manda `status: "em_teste"` + `mensagemKeller` → Keller responde OK →
   `aprovado` → ele envia o e-mail e põe `publicado`.
 
+## Caixa Livre — Pix automático (`caixa.js`)
+
+- App: `apps/caixa-livre` do site (autoatendimento de supermercado).
+- `POST /caixa/conectar` `{ token, nome }`: confere o Access Token do Mercado Pago do mercado (`/users/me`),
+  guarda criptografado em `config/caixa_<loja>` e devolve `{ loja, chave, conta }`. O token nunca volta ao app;
+  a chave só fica guardada como hash. Reenviar com `loja`+`chave` troca o token e gera chave nova.
+- `POST /caixa/pix` `{ loja, chave, valor (centavos), ref, descricao }`: cria o Pix no Mercado Pago (vence em 30 min) e devolve o copia e cola.
+- `POST /caixa/pix/status` e `POST /caixa/pix/cancelar` `{ loja, chave, id }`: só para pagamentos com `external_reference` `caixalivre_<loja>_...`.
+- `POST /caixa/desconectar`. CORS só para o site do Keller (e localhost:8765). Testes: `tests/caixa.test.js` (Mercado Pago simulado).
+
 ## Plano grátis do Render
 
 - A sessão do WhatsApp e o "caderno" do atendente ficam salvos no Firestore,
