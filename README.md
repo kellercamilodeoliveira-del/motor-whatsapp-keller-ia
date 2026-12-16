@@ -86,6 +86,7 @@ Atendente de IA no WhatsApp do Keller + envio automático pro Painel de Leads.
 - `POST /caixa/comprovante` `{ loja, chave, telefone, venda }`: manda o comprovante pelo WhatsApp conectado no motor. O texto é montado aqui num modelo fixo
   (sem texto livre). Limites: 3 por número a cada 30 min, 60/hora e 400/dia por loja, 1500/dia no total. Depois do envio o atendente da Keller IA
   fica 24 h sem responder aquela conversa (é cliente do mercado). `GET /caixa/whatsapp` diz se o WhatsApp está ligado.
+- `POST /caixa/relatorio` `{ loja, chave, telefone, relatorio }`: relatório do dia (vendido, compras, Pix/cartão, 10 mais vendidos, avisos) no WhatsApp do dono, modelo fixo, até 6 por dia.
 - CORS só para o site do Keller (e localhost:8765). Testes: `tests/caixa.test.js` (Mercado Pago e WhatsApp simulados).
 
 ## Plano grátis do Render

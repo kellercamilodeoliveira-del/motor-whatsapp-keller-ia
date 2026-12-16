@@ -167,6 +167,21 @@ test("comprovante: limite por número e WhatsApp desligado", async () => {
   zapLigado = true;
 });
 
+test("relatório do dia no WhatsApp do dono", async () => {
+  const relatorio = { dia: "2026-12-16", total: 154300, compras: 41, pix: 100000, cartao: 54300,
+    itens: [{ n: "Pão francês", q: 3.25, u: "kg", t: 4875 }, { n: "Leite 1 L", q: 22, u: "un", t: 10978 }], ocorr: { tirados: 3, semCadastro: 1 } };
+  const r = await post("/caixa/relatorio", { loja, chave, telefone: "14988324456", relatorio });
+  assert.strictEqual(r.status, 200, JSON.stringify(r.j));
+  const t = enviados.pop().c.text;
+  assert.match(t, /16\/12\/2026/);
+  assert.match(t, /Vendido: \*R\$ 1\.543,00\* em 41 compra/);
+  assert.match(t, /1\. Pão francês — 3,250 kg · R\$ 48,75/);
+  assert.match(t, /2\. Leite 1 L — 22 un · R\$ 109,78/);
+  assert.match(t, /3 produto\(s\) tirado/);
+  assert.ok(!/fiscal/.test(t.split("Atenção")[1]), "só mostra o que aconteceu");
+  assert.strictEqual((await post("/caixa/relatorio", { loja, chave, telefone: "14988324456", relatorio: { ...relatorio, dia: "ontem" } })).status, 400);
+});
+
 test("desconectar tira só o Mercado Pago; o caixa continua registrado", async () => {
   const r = await post("/caixa/desconectar", { loja, chave });
   assert.strictEqual(r.status, 200);

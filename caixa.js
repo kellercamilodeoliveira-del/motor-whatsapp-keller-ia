@@ -86,6 +86,41 @@ function textoComprovante(nomeLoja, v) {
   ].join("\n");
 }
 
+// Relatório diário para o dono do mercado (modelo fixo)
+function textoRelatorio(nomeLoja, r) {
+  const dia = String(r?.dia || "");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dia)) throw new Error("Dia do relatório inválido.");
+  const num = (v, max = VALOR_MAX * 1000) => { const n = parseInt(v, 10); if (!(n >= 0 && n <= max)) throw new Error("Número inválido no relatório."); return n; };
+  const total = num(r.total), compras = num(r.compras, 100000), pix = num(r.pix), cartao = num(r.cartao);
+  const itens = (Array.isArray(r.itens) ? r.itens : []).slice(0, 10).map((i, k) => {
+    const kg = i?.u === "kg";
+    const q = Number(i?.q);
+    if (!(q > 0 && q < 1e6)) throw new Error("Quantidade inválida no relatório.");
+    const qt = kg ? q.toFixed(3).replace(".", ",") + " kg" : Math.round(q) + " un";
+    return `${k + 1}. ${txt(i?.n, 40) || "Produto"} — ${qt} · ${reais(num(i?.t))}`;
+  });
+  const o = r.ocorr || {};
+  const avisos = [
+    [num(o.tirados ?? 0, 100000), "produto(s) tirado(s) ou compra(s) cancelada(s)"],
+    [num(o.semCadastro ?? 0, 100000), "código(s) sem cadastro"],
+    [num(o.fiscal ?? 0, 100000), "chamada(s) do fiscal"],
+    [num(o.abandono ?? 0, 100000), "compra(s) abandonada(s)"],
+  ].filter(([n]) => n > 0).map(([n, t]) => `• ${n} ${t}`);
+  const [a, m, d] = dia.split("-");
+  return [
+    `📊 *Relatório do autoatendimento — ${d}/${m}/${a}*`,
+    `*${txt(nomeLoja, 60) || "Mercado"}*`,
+    ``,
+    `Vendido: *${reais(total)}* em ${compras} compra(s)`,
+    `Ticket médio: ${reais(compras ? Math.round(total / compras) : 0)}`,
+    `Pix: ${reais(pix)} · Cartão: ${reais(cartao)}`,
+    ...(itens.length ? [``, `🏆 *Mais vendidos do dia*`, ...itens] : []),
+    ...(avisos.length ? [``, `⚠️ *Atenção*`, ...avisos] : []),
+    ``,
+    `_Caixa Livre · relatório automático_`,
+  ].join("\n");
+}
+
 function registrarCaixa(app, { cofre, db = fsdbPadrao, fetchMP = (...a) => fetch(...a), whatsapp = null }) {
   const cache = new Map(); // loja -> { l, t }
   const limites = new Map(); // chave -> { n, desde }
@@ -222,6 +257,20 @@ function registrarCaixa(app, { cofre, db = fsdbPadrao, fetchMP = (...a) => fetch
     res.json({ ok: true });
   }));
 
+  // Manda o relatório do dia no WhatsApp do dono
+  app.post("/caixa/relatorio", autenticar, rota(async (req, res) => {
+    const l = req.loja;
+    if (!whatsapp || !whatsapp.conectado()) return res.status(503).json({ erro: "O WhatsApp do motor está desligado agora. O relatório vai de novo mais tarde." });
+    const numero = celularBR(req.body?.telefone);
+    if (!numero) throw new Error("Número do dono inválido. Confira o DDD e o número em Configurações.");
+    const texto = textoRelatorio(l.nome, req.body?.relatorio);
+    if (!dentroDoLimite("rel-loja:" + l.id, 6, 24 * 60 * 60 * 1000) || !dentroDoLimite("rel-num:" + numero, 6, 24 * 60 * 60 * 1000)) return res.status(429).json({ erro: "Limite de relatórios de hoje atingido." });
+    const jid = await whatsapp.resolver(numero);
+    if (!jid) throw new Error("Esse número do dono não tem WhatsApp.");
+    await whatsapp.enviar(jid, { text: texto });
+    res.json({ ok: true });
+  }));
+
   // Manda o comprovante da compra no WhatsApp do cliente
   app.get("/caixa/whatsapp", (req, res) => res.json({ ligado: !!whatsapp && whatsapp.conectado() }));
   app.post("/caixa/comprovante", autenticar, rota(async (req, res) => {
@@ -284,4 +333,4 @@ function registrarCaixa(app, { cofre, db = fsdbPadrao, fetchMP = (...a) => fetch
   }));
 }
 
-module.exports = { registrarCaixa, _teste: { dataMP, erroMP, celularBR, textoComprovante } };
+module.exports = { registrarCaixa, _teste: { dataMP, erroMP, celularBR, textoComprovante, textoRelatorio } };
