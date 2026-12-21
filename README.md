@@ -86,6 +86,10 @@ Atendente de IA no WhatsApp do Keller + envio automático pro Painel de Leads.
 - `POST /caixa/comprovante` `{ loja, chave, telefone, venda }`: manda o comprovante pelo WhatsApp conectado no motor. O texto é montado aqui num modelo fixo
   (sem texto livre). Limites: 3 por número a cada 30 min, 60/hora e 400/dia por loja, 1500/dia no total. Depois do envio o atendente da Keller IA
   fica 24 h sem responder aquela conversa (é cliente do mercado). `GET /caixa/whatsapp` diz se o WhatsApp está ligado.
+- `POST /caixa/conferir` (corpo **text/plain** com JSON `{ loja, chave, itens:[{nome,qtd}], fotos:[até 3 JPEG em data URL] }`): câmera de conferência do
+  Caixa Livre. Pergunta ao modelo de visão da Groq (`GROQ_MODELO_VISAO`, padrão `qwen/qwen3.8-27b`, mesma `GROQ_API_KEY` do atendente) se aparece
+  na sacola algum produto fora da lista. Devolve `{ conferido, fora:[...], confianca, obs }`; só acusa com produto apontado e confiança média/alta.
+  As fotos não são guardadas. Limite: 60 por hora e 600 por dia por loja.
 - `POST /caixa/relatorio` `{ loja, chave, telefone, relatorio }`: relatório do dia (vendido, compras, Pix/cartão, 10 mais vendidos, avisos) no WhatsApp do dono, modelo fixo, até 6 por dia.
 - CORS só para o site do Keller (e localhost:8765). Testes: `tests/caixa.test.js` (Mercado Pago e WhatsApp simulados).
 

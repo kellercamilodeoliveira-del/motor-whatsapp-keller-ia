@@ -214,3 +214,40 @@ test("celular brasileiro", () => {
 test("data no formato do Mercado Pago", () => {
   assert.strictEqual(C.dataMP(new Date("2026-12-16T15:00:00Z")), "2026-12-16T12:00:00.000-03:00");
 });
+
+// ---------- Câmera de conferência (IA) ----------
+test("lerRespostaIA entende a resposta e ignora dúvida", () => {
+  assert.deepStrictEqual(C.lerRespostaIA('<think>x</think>{"conferido":false,"fora_da_lista":["picanha"],"confianca":"alta","obs":"carne na sacola"}'), { conferido: false, fora: ["picanha"], confianca: "alta", obs: "carne na sacola" });
+  assert.strictEqual(C.lerRespostaIA('{"conferido":false,"fora_da_lista":["algo"],"confianca":"baixa"}').conferido, true, "baixa confiança não acusa");
+  assert.strictEqual(C.lerRespostaIA('{"conferido":false,"fora_da_lista":[]}').conferido, true, "sem produto apontado não acusa");
+  assert.strictEqual(C.lerRespostaIA("sem json"), null);
+  assert.ok(C.promptConferencia([{ nome: "ARROZ 5KG", qtd: 2 }]).includes("2x ARROZ 5KG"));
+});
+
+test("/caixa/conferir manda fotos e lista para a IA e devolve o resultado", async () => {
+  const app = express();
+  app.use(express.json());
+  const pedidos = [];
+  let resposta = '{"conferido":false,"fora_da_lista":["vinho tinto"],"confianca":"alta","obs":"garrafa na sacola"}';
+  const ia = { chat: { completions: { create: async (p) => { pedidos.push(p); return { choices: [{ message: { content: resposta } }] }; } } } };
+  registrarCaixa(app, { cofre: () => cofre, db, fetchMP, whatsapp, ia: () => ia });
+  const srv = await new Promise((ok) => { const s = app.listen(0, () => ok(s)); });
+  const url = "http://127.0.0.1:" + srv.address().port;
+  try {
+    const reg = await (await fetch(url + "/caixa/registrar", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ nome: "Mercado IA" }) })).json();
+    const foto = "data:image/jpeg;base64," + Buffer.alloc(200 * 1024, 7).toString("base64"); // maior que o limite geral de 100 KB
+    const manda = (corpo) => fetch(url + "/caixa/conferir", { method: "POST", headers: { "Content-Type": "text/plain" }, body: JSON.stringify(corpo) });
+    let r = await manda({ loja: reg.loja, chave: reg.chave, itens: [{ nome: "ARROZ 5KG", qtd: 1 }], fotos: [foto, foto, foto, foto] });
+    assert.strictEqual(r.status, 200);
+    assert.deepStrictEqual(await r.json(), { conferido: false, fora: ["vinho tinto"], confianca: "alta", obs: "garrafa na sacola" });
+    assert.strictEqual(pedidos[0].messages[0].content.filter((c) => c.type === "image_url").length, 3, "no máximo 3 fotos");
+    assert.ok(pedidos[0].messages[0].content[0].text.includes("1x ARROZ 5KG"));
+    resposta = '{"conferido":true,"fora_da_lista":[],"confianca":"alta"}';
+    r = await manda({ loja: reg.loja, chave: reg.chave, itens: [], fotos: [foto] });
+    assert.strictEqual((await r.json()).conferido, true);
+    r = await manda({ loja: reg.loja, chave: "errada", fotos: [foto] });
+    assert.strictEqual(r.status, 401);
+    r = await manda({ loja: reg.loja, chave: reg.chave, fotos: ["data:image/png;base64,AAAA"] });
+    assert.strictEqual(r.status, 400, "só JPEG");
+  } finally { srv.close(); }
+});

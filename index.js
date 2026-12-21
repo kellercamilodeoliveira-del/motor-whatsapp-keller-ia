@@ -1442,6 +1442,7 @@ const nfe = registrarNfe(app, { cofre: () => cofre, enviar, paraJid, estaConecta
 // Caixa Livre: Pix automático pelo Mercado Pago do mercado (app em apps/caixa-livre do site).
 registrarCaixa(app, {
   cofre: () => cofre,
+  ia: () => groq, // câmera de conferência (visão) usa a mesma GROQ_API_KEY do atendente
   whatsapp: {
     conectado: () => statusConexao === "conectado" && !!sock,
     // Acha o número certo no WhatsApp (resolve o 9º dígito de celulares antigos)

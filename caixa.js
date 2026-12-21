@@ -14,6 +14,11 @@
  * da compra, o cliente digita o número dele. O motor monta o texto do comprovante (modelo fixo,
  * nada de texto livre) e manda pelo WhatsApp conectado no motor. Tem limite por loja, por número
  * e no total do dia, pra ninguém usar a rota pra mandar mensagem em massa.
+ *
+ * Câmera de conferência (IA): antes do pagamento, o totem manda até 3 fotos da área da sacola
+ * e a lista do que passou no leitor (/caixa/conferir). O motor pergunta a um modelo de visão
+ * (Groq, GROQ_MODELO_VISAO) se aparece algum produto que NÃO está na lista. As fotos não ficam
+ * guardadas no motor: só passam para a IA e somem.
  */
 const crypto = require("crypto");
 const fsdbPadrao = require("./firestore");
@@ -22,6 +27,8 @@ const ORIGENS = ["https://kellercamilodeoliveira-del.github.io", "http://localho
 const MP_BASE = "https://api.mercadopago.com";
 const VALOR_MAX = 1000000; // R$ 10.000,00 em centavos
 const CACHE_MS = 5 * 60 * 1000;
+const MODELO_VISAO = process.env.GROQ_MODELO_VISAO || "qwen/qwen3.8-27b";
+const FOTO_MAX = 900 * 1024; // cada foto em base64 (o totem manda JPEG de 640 px, ~60 KB)
 
 const so = (v) => String(v ?? "").replace(/\D/g, "");
 const txt = (v, max = 60) => String(v ?? "").replace(/[<>]/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
@@ -121,7 +128,37 @@ function textoRelatorio(nomeLoja, r) {
   ].join("\n");
 }
 
-function registrarCaixa(app, { cofre, db = fsdbPadrao, fetchMP = (...a) => fetch(...a), whatsapp = null }) {
+// ---------- Conferência por IA ----------
+function promptConferencia(itens) {
+  const lista = itens.length ? itens.map((i) => `- ${i.qtd}x ${i.nome}`).join("\n") : "(nenhum produto passou no leitor)";
+  return [
+    "Você confere um caixa de autoatendimento de supermercado no Brasil.",
+    "As fotos mostram a área da sacola/embalagem, vista de cima, no fim da compra e nos momentos em que algo foi para a sacola.",
+    "Lista do que o cliente passou no leitor de código de barras:",
+    lista,
+    "",
+    "Diga se aparece nas fotos algum PRODUTO DO MERCADO que claramente não corresponde a nenhum item da lista.",
+    "Regras: compare pelo tipo de produto (ex.: 'refrigerante 2L' bate com 'COCA COLA 2L'); nomes da lista podem estar abreviados.",
+    "Não conte: sacolas, mãos, braços, bolsa, carteira, celular, chaves, roupas, carrinho, cesta, objetos pessoais, o próprio caixa.",
+    "Produto escondido, borrado ou que você não consegue identificar NÃO conta como fora da lista.",
+    "Na dúvida, considere conferido. Só aponte o que estiver bem visível.",
+    'Responda SOMENTE com JSON, sem mais nada: {"conferido": true ou false, "fora_da_lista": ["descrição curta de cada produto fora da lista"], "confianca": "alta" ou "media" ou "baixa", "obs": "frase curta"}',
+  ].join("\n");
+}
+function lerRespostaIA(texto) {
+  const t = String(texto || "").replace(/<think>[\s\S]*?<\/think>/gi, "");
+  const m = t.match(/\{[\s\S]*\}/);
+  if (!m) return null;
+  let j;
+  try { j = JSON.parse(m[0]); } catch (_) { return null; }
+  const fora = (Array.isArray(j.fora_da_lista) ? j.fora_da_lista : []).map((x) => txt(x, 60)).filter(Boolean).slice(0, 5);
+  const confianca = ["alta", "media", "baixa"].includes(j.confianca) ? j.confianca : "baixa";
+  // Só vale como "fora da lista" se a IA apontou o produto e não está em dúvida
+  const conferido = !(j.conferido === false && fora.length && confianca !== "baixa");
+  return { conferido, fora: conferido ? [] : fora, confianca, obs: txt(j.obs, 120) };
+}
+
+function registrarCaixa(app, { cofre, db = fsdbPadrao, fetchMP = (...a) => fetch(...a), whatsapp = null, ia = () => null }) {
   const cache = new Map(); // loja -> { l, t }
   const limites = new Map(); // chave -> { n, desde }
 
@@ -320,6 +357,30 @@ function registrarCaixa(app, { cofre, db = fsdbPadrao, fetchMP = (...a) => fetch
     res.json({ id, status: p.status, detalhe: p.status_detail || "", aprovado: p.status === "approved", valor: Math.round(Number(p.transaction_amount || 0) * 100) });
   }));
 
+  // Câmera de conferência: a IA olha as fotos da sacola e compara com o que passou no leitor.
+  // Chega como text/plain (JSON dentro) pra aceitar as fotos sem mexer no limite geral do motor.
+  app.post("/caixa/conferir", require("express").text({ type: "text/plain", limit: "3mb" }), rota(async (req, res) => {
+    let b;
+    try { b = typeof req.body === "string" ? JSON.parse(req.body || "{}") : req.body || {}; } catch (_) { throw new Error("Pedido inválido."); }
+    const l = await lerLoja(String(b.loja || ""));
+    if (!l || !mesmaChave(String(b.chave || ""), l.chaveHash)) return res.status(401).json({ erro: "Este caixa não está registrado no motor. Abra Configurações e conecte de novo.", desconectar: true });
+    const g = ia();
+    if (!g) return res.status(503).json({ erro: "A conferência por IA está desligada no motor." });
+    if (!dentroDoLimite("conferir-h:" + l.id, 60, 60 * 60 * 1000) || !dentroDoLimite("conferir-d:" + l.id, 600, 24 * 60 * 60 * 1000)) return res.status(429).json({ erro: "Limite de conferências por IA atingido. A compra segue sem a conferência." });
+    const itens = (Array.isArray(b.itens) ? b.itens : []).slice(0, 150).map((i) => ({ nome: txt(i?.nome, 60), qtd: Math.max(1, Math.min(999, parseInt(i?.qtd, 10) || 1)) })).filter((i) => i.nome);
+    const fotos = (Array.isArray(b.fotos) ? b.fotos : []).filter((f) => typeof f === "string" && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(f) && f.length <= FOTO_MAX).slice(0, 3);
+    if (!fotos.length) throw new Error("Nenhuma foto válida para conferir.");
+    const conteudo = [{ type: "text", text: promptConferencia(itens) }, ...fotos.map((url) => ({ type: "image_url", image_url: { url } }))];
+    const pedir = (extra) => g.chat.completions.create({ model: MODELO_VISAO, temperature: 0, max_tokens: 1200, messages: [{ role: "user", content: conteudo }], ...extra });
+    let r;
+    try { r = await pedir({ reasoning_effort: "none" }); } catch (e) {
+      if (/reasoning/i.test(String(e?.message || ""))) r = await pedir({}); else throw new Error("A IA não respondeu agora. A compra segue sem a conferência.");
+    }
+    const resp = lerRespostaIA(r?.choices?.[0]?.message?.content);
+    if (!resp) return res.json({ conferido: true, fora: [], confianca: "baixa", obs: "A IA não deu uma resposta clara.", semResposta: true });
+    res.json(resp);
+  }));
+
   // Cancela uma cobrança que o cliente desistiu de pagar
   app.post("/caixa/pix/cancelar", autenticar, rota(async (req, res) => {
     const id = so(req.body?.id);
@@ -333,4 +394,4 @@ function registrarCaixa(app, { cofre, db = fsdbPadrao, fetchMP = (...a) => fetch
   }));
 }
 
-module.exports = { registrarCaixa, _teste: { dataMP, erroMP, celularBR, textoComprovante, textoRelatorio } };
+module.exports = { registrarCaixa, _teste: { dataMP, erroMP, celularBR, textoComprovante, textoRelatorio, promptConferencia, lerRespostaIA } };
