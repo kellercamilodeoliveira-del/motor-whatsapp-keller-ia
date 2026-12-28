@@ -1545,6 +1545,13 @@ app.post("/auto-enviar", async (req, res) => {
 // ---------- Partida ----------
 async function principal() {
   memoria = await carregarMemoria(cofre);
+  // Keller pediu (28/12/2026) pra tirar a prospecção do ar. Vale uma vez só: "#prospeccao ligar" religa normalmente.
+  const prospeccao = memoria.dados.prospeccao;
+  if (prospeccao?.fila && prospeccao.pausaAplicada !== "2026-12-28") {
+    prospeccao.ligado = false;
+    prospeccao.pausaAplicada = "2026-12-28";
+    memoria.salvar("prospeccao");
+  }
   const empresa = carregarEmpresa();
   if (groq && empresa) atendente = criarAtendente({ groq, empresa, memoria, cofre, fsdb });
   app.listen(PORT, () => console.log(`Servidor HTTP ouvindo na porta ${PORT}`));
